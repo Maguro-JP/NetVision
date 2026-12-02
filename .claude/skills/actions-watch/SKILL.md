@@ -22,7 +22,7 @@ description: GitHub Actions の通知を必ず受け取り、終わる前に確�
 4. 通知が来たら（`queued-remote-notifications` の知らせ、または webhook の文）、ReadNotifications で読む。bot のコメント（vercel など）は読んだだけで何も出さない
 5. 完了の通知なら、`✅ Actions: PR #N は通りました（<sha の先頭 7 桁>）` を 1 行。そのあとは聞かずにマージする。方針（`auto_merge` が false、`human_review_required` が true）や他の人の関わりで許可が要るときだけ `❓ <リポジトリ>: PR #N をマージしてよいですか（Actions 通過）` を 1 行
 6. 落ちた通知なら、`❌ Actions: PR #N は落ちました` を 1 行書き、ci-triage で原因を特定して直し、push して次の通知を待つ。マージも ❓ もしない
-7. workflow の無いリポジトリは通知が来ない。マージの報告か ❓ の行に「Actions は無い」と書く（フックはそれを見て通す）
+7. workflow の無いリポジトリは通知が来ない。マージの前に `gh api repos/<owner>/<repo>/commits/<head の sha>/check-runs` を `--jq` なしで読み（`--jq .total_count` でもよい）、0 件か全部 success・skipped なら、マージに `-f sha=<その sha>` を付けて呼ぶ。フックはこの結果を見て通す（同じターンで読んだ結果も見える）。作成や push の直後の 0 件は、workflow がまだ check を作っていないだけのことがあるので、`.github/workflows/` の起動条件も見てから決める。PR の番号と「Actions は無い」を書いた ❓ か 🔵 の行でも通るが、マージの呼び出しより前に書き終えた自分の文の行だけを数える
 8. マージしたら `unsubscribe_pr_activity` で購読を外す（solo-pr-flow の後片付け）
 
 ## フック
@@ -31,10 +31,11 @@ description: GitHub Actions の通知を必ず受け取り、終わる前に確�
 |---|---|---|---|
 | `hooks/ci_prompt.py` | UserPromptSubmit | 通知のターンに、何をするか（ReadNotifications、✅ か ❌、❓、ci-triage、待つ）を 1 行差し込む | 止めない |
 | `hooks/ci_gate.py` | Stop | PR を作ったのに購読していない、Actions が終わっていないのにマージの ❓、通知を受けたのに結果を書いていない、の 3 つを見る | 止める（足りない 1 行だけを求める） |
-| `hooks/ci_merge_gate.py` | PreToolUse（merge_pull_request） | その PR の完了して通った通知が記録に無ければマージしない。通知のあとに push していても止める | 止める |
+| `hooks/ci_merge_gate.py` | PreToolUse（merge_pull_request、gh api のマージ） | その PR の完了して通った通知が記録に無ければマージしない。通知のあとに push していても止める。Actions の無いリポジトリは、記録の中の head の check-runs の結果（0 件か全部 success・skipped）か、「Actions は無い」の行で通す | 止める |
 
 通知の読み方は `scripts/ci_state.py`（会話の記録から kind、head_sha、pr、conclusion を拾い、PR ごとの最後の状態を出す）。
 その PR への、結果がまだ無いマージの呼び出しは、通知のあとの push に数えない。マージの前のフックが判定している最中の呼び出し自身が、記録に入っていることがあるため。
+Actions が無いことは、書いた文より、記録の中のツールの結果（check-runs）で見る。文の行は、マージの前の返答で書いていなければ記録に無い。ツールの結果の中の文は数えない。差し戻しの文に同じ語が入り、それを読むと、止めたマージが 2 回目に必ず通るため。
 `ACTIONS_WATCH_OFF=1` で 3 つとも止まる（ユーザーが自分の手で入れる）。
 
 ## 使わないとき

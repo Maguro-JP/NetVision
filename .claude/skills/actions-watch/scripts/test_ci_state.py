@@ -219,6 +219,65 @@ class MergeGate(unittest.TestCase):
         self.assertIn("通知のあとに push している", out)
 
 
+def bash(tid, cmd):
+    return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd}}]}}
+
+
+MERGE = "gh api -X PUT repos/Owner/Repo/pulls/12/merge -f merge_method=squash"
+RUNS = "gh api repos/Owner/Repo/commits/{sha}/check-runs"
+NONE = '{"total_count":0,"check_runs":[]}'
+
+
+def runs(*pairs):
+    return json.dumps({"total_count": len(pairs), "check_runs": [{"name": f"c{i}", "status": s, "conclusion": c} for i, (s, c) in enumerate(pairs)]})
+
+
+class NoActions(unittest.TestCase):
+    def pre(self, lines, cmd=f"{MERGE} -f sha={SHA}"):
+        # 判定している最中のマージの呼び出し（結果の無い tool_use）も、記録の最後に入れておく
+        return run_hook("ci_merge_gate.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "transcript_path": write(lines + [bash("toolu_m", cmd)])})
+
+    def test_check_runs_read_in_the_same_turn_pass_without_a_written_line(self):
+        # B-017: 「Actions は無い」の文の行が記録に無くても、同じターンで読んだ head の check-runs が 0 件なら通す
+        code, out = self.pre([user("マージして"), bash("toolu_r", RUNS.format(sha=SHA)), tool_result("toolu_r", NONE)])
+        self.assertEqual(code, 0, out)
+
+    def test_the_gates_own_message_is_not_a_no_actions_line(self):
+        # 差し戻しの文は「PR の番号」と「Actions は無い」を含んでいたので、それを書いた行と読むと、止めたマージが 2 回目に必ず通る
+        msg = "PR #12 の Actions が終わって通った通知が無い（通知がまだ無い）。Actions の無いリポジトリなら、PR の番号と「Actions は無い」を 🔵 の行に書く（actions-watch）"
+        blocked = tool_result("toolu_m1", f"PreToolUse:Bash hook error: [command hook 4]: {msg}", True)
+        blocked["toolUseResult"] = f"Error: PreToolUse:Bash hook error: [command hook 4]: {msg}"
+        code, out = self.pre([user("マージして"), bash("toolu_m1", MERGE), blocked], MERGE)
+        self.assertEqual(code, 2, out)
+
+    def test_check_runs_count_only_for_the_head_with_nothing_running_or_failed(self):
+        ok = [user("マージして"), bash("toolu_r", RUNS.format(sha=SHA)), tool_result("toolu_r", runs(("completed", "success"), ("completed", "skipped")))]
+        self.assertEqual(self.pre(ok)[0], 0)
+        jq = [user("マージして"), bash("toolu_r", RUNS.format(sha=SHA) + " --jq '.total_count'"), tool_result("toolu_r", "0\n")]
+        self.assertEqual(self.pre(jq)[0], 0)
+        # Bash の結果の終わりにツールが足す 1 行は外して読む。ほかの出力が前に混ざった結果は読まない
+        reset = [user("マージして"), bash("toolu_r", RUNS.format(sha=SHA)), tool_result("toolu_r", NONE + "\nShell cwd was reset to /home/user/x")]
+        self.assertEqual(self.pre(reset)[0], 0)
+        mixed = [user("マージして"), bash("toolu_r", "echo 0; " + RUNS.format(sha=SHA) + " --jq .total_count"), tool_result("toolu_r", "0\n3\n")]
+        self.assertEqual(self.pre(mixed)[0], 2)
+        for bad in (runs(("in_progress", None)), runs(("completed", "success"), ("completed", "failure")), "gh: Not Found (HTTP 404)"):
+            self.assertEqual(self.pre([user("マージして"), bash("toolu_r", RUNS.format(sha=SHA)), tool_result("toolu_r", bad)])[0], 2, bad)
+        # 別の commit、別のリポジトリ、head の分からないマージは根拠にしない
+        self.assertEqual(self.pre([user("マージして"), bash("toolu_r", RUNS.format(sha="1" * 40)), tool_result("toolu_r", NONE)])[0], 2)
+        other = [user("マージして"), bash("toolu_r", f"gh api repos/Owner/Other/commits/{SHA}/check-runs"), tool_result("toolu_r", NONE)]
+        self.assertEqual(self.pre(other)[0], 2)
+        self.assertEqual(self.pre([user("マージして"), bash("toolu_r", RUNS.format(sha=SHA)), tool_result("toolu_r", NONE)], MERGE)[0], 2)
+        # マージに sha が無くても、記録の中で読んだ PR の head と同じなら通す。読んだあとに push していれば通さない
+        head = [user("マージして"), bash("toolu_h", "gh api repos/Owner/Repo/pulls/12 --jq .head.sha"), tool_result("toolu_h", SHA + "\n"),
+                bash("toolu_r", RUNS.format(sha=SHA[:7])), tool_result("toolu_r", NONE)]
+        self.assertEqual(self.pre(head, MERGE)[0], 0)
+        pushed = head[:3] + [bash("toolu_p", "git push origin HEAD"), tool_result("toolu_p", "ok")] + head[3:]
+        self.assertEqual(self.pre(pushed, MERGE)[0], 2)
+        # 読んだあとに落ちた通知が来ていれば、読んだ結果は古い
+        late = [user("マージして"), bash("toolu_r", RUNS.format(sha=SHA)), tool_result("toolu_r", NONE), user(event("check_suite.completed", "failure"))]
+        self.assertEqual(self.pre(late)[0], 2)
+
+
 class Prompt(unittest.TestCase):
     def ask(self, prompt):
         code, out = run_hook("ci_prompt.py", {"prompt": prompt})

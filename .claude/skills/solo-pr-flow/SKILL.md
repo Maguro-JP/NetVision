@@ -90,7 +90,7 @@ API が使えず読めないときは、止まらない。owner が自分であ�
 | コンフリクト | base を取り込んで解決し push。両方が同じ箇所を別々に変えていて選べないときだけ尋ねる |
 | CI 実行中 | 待つ。ポーリングしない。完了の通知で起きて再判定。終わる前にマージしない（actions-watch のフックが止める） |
 | CI 失敗 | `ci-triage` に渡す。`cancelled` は失敗ではない |
-| CI がない | 進む。報告に「Actions は無い」と書く（actions-watch のフックが通す） |
+| CI がない | 進む。マージの前に head の sha の check-runs を読み、マージに `-f sha=<その sha>` を付ける（actions-watch の手順 7。フックが結果を見て通す） |
 | CHANGES_REQUESTED のレビュー | 対応してから |
 
 ### 5. 差分
