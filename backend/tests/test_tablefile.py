@@ -27,6 +27,16 @@ def test_a_huge_field_is_refused_with_a_reason():
         read_table("devices.csv", _csv(["ホスト名,備考", "sw1," + "a" * 200_000]))
 
 
+def test_a_duplicated_header_keeps_the_first_column():
+    """同じ見出しが2列あったら、最初の列を採用する。
+
+    detect_mapping の「同じフィールドは最初の列」と揃える。後ろの列で
+    上書きすると、空の列や古い列に化けて黙って取り込まれる。
+    """
+    table = read_table("devices.csv", _csv(["ホスト名,備考,備考", "sw1,新しい,古い"]))
+    assert table.rows[0]["備考"] == "新しい"
+
+
 @pytest.mark.parametrize(
     ("lines", "expected"),
     [

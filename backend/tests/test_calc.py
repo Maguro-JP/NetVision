@@ -152,6 +152,24 @@ class TestFromLedger:
         assert found[0].total_mbps == 2000
         assert found[0].remaining_mbps == 1000
 
+    def test_a_bundle_losing_its_fastest_member(self, db_session):
+        """残る帯域は、一番速い1本が落ちた場合で数える。
+
+        10G + 1G の束で 10G が落ちると残りは 1G。一番遅い1本を引いた
+        楽観的な値（10G のまま）を出すと、足りるように見えてしまう。
+        """
+        _device(
+            db_session,
+            "core-01",
+            {"name": "GigabitEthernet1/0/1", "lag_group": 3, "speed": "10000"},
+            {"name": "GigabitEthernet1/0/2", "lag_group": 3, "speed": "1000"},
+        )
+        db_session.commit()
+
+        found = calc.lag_usage(db_session)
+        assert found[0].total_mbps == 11000
+        assert found[0].remaining_mbps == 1000
+
     def test_a_bundle_without_speeds_is_not_guessed(self, db_session):
         _device(
             db_session,

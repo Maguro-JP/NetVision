@@ -108,7 +108,12 @@ def start(kind: str, work: Callable[[Job], Any], *, label: str = "") -> Job:
             return
         job.status = RUNNING
         try:
-            job.result = work(job)
+            result = work(job)
+            if job.status == CANCELLED:
+                # 走っているあいだにやめられた。advance を通らない処理は
+                # 自分から降りないので、ここで結果を捨てる（cancel の約束）
+                return
+            job.result = result
             job.status = DONE
         except Cancelled:
             job.status = CANCELLED

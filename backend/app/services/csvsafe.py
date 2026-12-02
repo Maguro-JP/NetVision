@@ -37,8 +37,16 @@ def _read_as_formula(text: str) -> bool:
 
 
 def _guarded(text: str) -> bool:
-    """`'` の後ろが式の形（または、さらに `'` を付けた形）になっているか。"""
-    return text.startswith("'") and (_read_as_formula(text[1:]) or _guarded(text[1:]))
+    """`'` の後ろが式の形（または、さらに `'` を付けた形）になっているか。
+
+    先頭の `'` を1つずつ外しながら確かめる。再帰で書くと、`'` が大量に
+    並んだ値で深さが個数に比例し、再帰の上限を超えて落ちるので繰り返しにする。
+    """
+    while text.startswith("'"):
+        text = text[1:]
+        if _read_as_formula(text):
+            return True
+    return False
 
 
 def guard(value: Any) -> Any:

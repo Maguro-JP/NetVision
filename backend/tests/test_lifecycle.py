@@ -23,6 +23,27 @@ def test_severity_thresholds():
     assert severity_for(None, TODAY) is Severity.UNKNOWN
 
 
+def test_inverted_thresholds_do_not_swallow_the_warning_band():
+    """「要対応」が「要計画」より長い設定でも、要計画の帯が消えない。
+
+    画面の経路では順序を確かめて弾いているが、設定ファイルや環境変数から
+    逆の順で入ることもある。逆のままだと要計画の帯が消えて、境目より
+    先まで全部が要対応になる。読み手の側で大小を正して判定する。
+    """
+    from app.config import settings
+    from app.services import appsettings
+
+    appsettings.set_value("warning_days", 30)
+    appsettings.set_value("critical_days", 90)
+    try:
+        assert severity_for(TODAY + timedelta(days=10), TODAY) is Severity.CRITICAL
+        assert severity_for(TODAY + timedelta(days=60), TODAY) is Severity.WARNING
+        assert severity_for(TODAY + timedelta(days=100), TODAY) is Severity.OK
+    finally:
+        appsettings.set_value("warning_days", settings.warning_days)
+        appsettings.set_value("critical_days", settings.critical_days)
+
+
 def test_maintenance_end_uses_latest_contract():
     device = _device(status=DeviceStatus.ACTIVE)
     device.contracts = [
