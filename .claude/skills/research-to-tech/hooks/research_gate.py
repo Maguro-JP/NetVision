@@ -7,7 +7,7 @@
   2. その調べ物のあとに、docs/knowledge/ への書き込み（knowledge.py --add を含む）が無い
   3. このターンで開発をしている（docs/knowledge/ 以外への Edit・Write か、git commit）
 質問に答えるだけの調べ物（開発をしていないターン）は止めない。残すほどでない調べ物は、
-「❕ 調べ物: 知識にしない（理由）」を 1 行書けば通る。
+「🔵 調べ物: 知識にしない（理由）」を 1 行書けば通る。
 
 環境変数:
   RESEARCH_TO_TECH_OFF=1   止める
@@ -20,7 +20,7 @@ import sys
 
 RESEARCH = re.compile(r"^(WebSearch|WebFetch)$|^mcp__(Context7|Exa)__")
 EDIT = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-ESCAPE = re.compile(r"^[❕!]\s*調べ物[:：][^\n]*(知識にしない|残さない)", re.M)
+ESCAPE = re.compile(r"^[❕🔵❗!✅❌🟡]\s*調べ物[:：][^\n]*(知識にしない|残さない)", re.M)
 WINDOW = 3  # 何ターン前の調べ物まで見るか
 
 
@@ -118,7 +118,7 @@ def main() -> int:
     if ESCAPE.search("\n".join(st["texts"].get(st["turn"], []))):
         return 0
     print(f"調べ物（{n} 回）を知識に残していない。knowledge.py --add で docs/knowledge/tech/ に 1 件作り、情報・知識・アルゴリズム・技術・実装を埋める。"
-          "残すほどでなければ「❕ 調べ物: 知識にしない（理由）」を 1 行書く（research-to-tech）", file=sys.stderr)
+          "残すほどでなければ「🔵 調べ物: 知識にしない（理由）」を 1 行書く（research-to-tech）", file=sys.stderr)
     return 2
 
 

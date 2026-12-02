@@ -401,7 +401,7 @@ def scan_python(rel: str, text: str, test: bool) -> list:
                 add("注意", fn, "T01", "テスト", f"assert の無いテスト {name}()", "結果を assert で確かめる。落ちないことだけを見るなら、そう名前に書く")
             for d in fn.decorator_list:
                 if re.search(r"(?:^|\.)(?:skip|xfail)\b", _unparse(d)):  # 足した行で拾えるように、デコレータの行に付ける（def の行は前からある）
-                    add("重大", d, "T03", "テスト", f"テストを飛ばしている（{name} の skip か xfail）", "飛ばさずに通す。飛ばす理由があるなら ❕ 弱めた: に書く", end=d.lineno)
+                    add("重大", d, "T03", "テスト", f"テストを飛ばしている（{name} の skip か xfail）", "飛ばさずに通す。飛ばす理由があるなら 🟡 弱めた: に書く", end=d.lineno)
                 mocked(d, fn)
             return
         if shape is None or (name.startswith("__") and name.endswith("__")) or _abstract(fn, cls) or rel.endswith(".pyi"):
@@ -448,11 +448,11 @@ def scan_python(rel: str, text: str, test: bool) -> list:
         if _tautology(node):
             add("重大", node, "T02", "テスト", f"いつも通る assert（{_unparse(node)[:40]}）", "結果を確かめる assert に直す", end=node.lineno)
         if test_fn is not None and not conditional and isinstance(node, ast.Expr) and re.search(r"(?:^|\.)(?:skipTest|skip)$", _call_name(node.value)):
-            add("重大", node, "T03", "テスト", f"テストを条件なしに飛ばしている（{_call_name(node.value)}）", "飛ばさずに通す。飛ばす理由があるなら ❕ 弱めた: に書く", end=node.lineno)
+            add("重大", node, "T03", "テスト", f"テストを条件なしに飛ばしている（{_call_name(node.value)}）", "飛ばさずに通す。飛ばす理由があるなら 🟡 弱めた: に書く", end=node.lineno)
         if isinstance(node, ast.Assign):
             target, value = _unparse(node.targets[0]), _unparse(node.value)
             if (target == "pytestmark" and re.search(r"\b(?:skip|xfail)\b", value)) or (target == "__test__" and value == "False") or target.startswith("collect_ignore"):
-                add("重大", node, "T03", "テスト", f"テストをまとめて外している（{_unparse(node)[:50]}）", "外さずに通す。外す理由があるなら ❕ 弱めた: に書く", end=node.lineno)
+                add("重大", node, "T03", "テスト", f"テストをまとめて外している（{_unparse(node)[:50]}）", "外さずに通す。外す理由があるなら 🟡 弱めた: に書く", end=node.lineno)
 
     def visit(node, cls, test_fn, conditional):
         for child in ast.iter_child_nodes(node):
@@ -481,7 +481,7 @@ def comment_findings(rel: str, comments: dict, test: bool, hash_style: bool) -> 
                 continue
             m = rx.search(c)
             if m:
-                out.append(Finding(sev, rel, no, pid, "弱めた", f"{what}: {m.group(0).strip()[:30]}", "元の誤りを直す。残すなら規則を名指しして理由を書き、❕ 弱めた: に書く", new_only=(pid == "W13")))
+                out.append(Finding(sev, rel, no, pid, "弱めた", f"{what}: {m.group(0).strip()[:30]}", "元の誤りを直す。残すなら規則を名指しして理由を書き、🟡 弱めた: に書く", new_only=(pid == "W13")))
                 break
         if test:
             continue
@@ -617,7 +617,7 @@ def scan_js(rel: str, text: str, test: bool) -> list:
             continue
         m = JS_SKIP.search(s)
         if m and not JS_SKIP_COND.search(s):
-            add("重大", no, "T03", "テスト", f"テストを飛ばす・絞る印（{m.group(0).rstrip('( ')}）", "飛ばさずに通す。only は外す。飛ばす理由があるなら ❕ 弱めた: に書く")
+            add("重大", no, "T03", "テスト", f"テストを飛ばす・絞る印（{m.group(0).rstrip('( ')}）", "飛ばさずに通す。only は外す。飛ばす理由があるなら 🟡 弱めた: に書く")
         m = JS_TAUTOLOGY.search(s)
         if m:
             add("重大", no, "T02", "テスト", f"いつも通る assert（{raw.strip()[:40]}）", "結果を確かめる assert に直す")
@@ -692,15 +692,15 @@ def scan_shellish(rel: str, text: str) -> list:
             continue
         forced = re.search(r"\|\|\s*(?:true|:|exit\s+0|echo\b[^|&;{]*)(?=\s*(?:$|[\"';)&|]))|;\s*(?:true|exit\s+0)\s*(?:$|[\"'])", code)
         if forced and re.search(CHECK_CMD, code[:forced.start()]):
-            out.append(Finding("重大", rel, no, "W06", "弱めた", f"検査の失敗を握りつぶしている（{code.strip()[:50]}）", "失敗を失敗のまま返す。握りつぶす理由があるなら ❕ 弱めた: に書く"))
+            out.append(Finding("重大", rel, no, "W06", "弱めた", f"検査の失敗を握りつぶしている（{code.strip()[:50]}）", "失敗を失敗のまま返す。握りつぶす理由があるなら 🟡 弱めた: に書く"))
         elif re.search(r"\|\|\s*(?:true|:)(?=\s*(?:$|[\"';)&|]))", code):
             out.append(Finding("注意", rel, no, "S04", "握りつぶし", f"失敗を握りつぶしている（|| true）: {code.strip()[:40]}", "失敗してよい理由をコメントに書くか、失敗を扱う", new_only=True))
         elif re.search(r"(?:2|&)>\s*/dev/null|>\s*/dev/null\s+2>&1", code):
             out.append(Finding("注意", rel, no, "S05", "握りつぶし", f"エラーの出力を捨てている（2>/dev/null）: {code.strip()[:40]}", "捨ててよい理由をコメントに書くか、出力を残す", new_only=True))
         if re.search(r"\bgit\s+(?:commit|push)\b[^\n|;&]*--no-verify", code):
-            out.append(Finding("重大", rel, no, "W01", "弱めた", "フックの検査を飛ばしている（--no-verify）", "フックを通す。飛ばす理由があるなら ❕ 弱めた: に書く"))
+            out.append(Finding("重大", rel, no, "W01", "弱めた", "フックの検査を飛ばしている（--no-verify）", "フックを通す。飛ばす理由があるなら 🟡 弱めた: に書く"))
         if ext_of(rel) in YML and re.search(r"^\s*continue-on-error\s*:\s*true\b", code):
-            out.append(Finding("重大", rel, no, "W02", "弱めた", "失敗しても先へ進む設定（continue-on-error: true）", "失敗で止める。進める理由があるなら ❕ 弱めた: に書く"))
+            out.append(Finding("重大", rel, no, "W02", "弱めた", "失敗しても先へ進む設定（continue-on-error: true）", "失敗で止める。進める理由があるなら 🟡 弱めた: に書く"))
         if rel.split("/")[-1] == "package.json" and re.search(r"\"(?:test|lint|typecheck|check)\"\s*:\s*\"(?:echo\b[^\"]*|true|exit 0|:)?\"", code):
             out.append(Finding("重大", rel, no, "W06", "弱めた", f"何も確かめない検査の台本（{code.strip()[:50]}）", "本物の検査を呼ぶ"))
     return out + comment_findings(rel, comments, True, hash_style=True)
@@ -713,7 +713,7 @@ def scan_conf(rel: str, text: str) -> list:
         if IGNORE_LINE in raw:
             continue
         if re.match(r"tsconfig.*\.json$", name) and re.search(r"\"(?:strict|noImplicitAny|strictNullChecks)\"\s*:\s*false", raw):
-            out.append(Finding("重大", rel, no, "W07", "弱めた", f"型の検査を緩めている（{raw.strip()[:40]}）", "型の誤りを直す。緩める理由があるなら ❕ 弱めた: に書く", new_only=True))
+            out.append(Finding("重大", rel, no, "W07", "弱めた", f"型の検査を緩めている（{raw.strip()[:40]}）", "型の誤りを直す。緩める理由があるなら 🟡 弱めた: に書く", new_only=True))
         elif re.search(r"^\s*ignore_errors\s*=\s*[Tt]rue", raw):
             out.append(Finding("重大", rel, no, "W07", "弱めた", "型の検査を黙らせている（ignore_errors = true）", "型の誤りを直す", new_only=True))
         elif re.search(r"(?:addopts|testpaths|args)\b.*(?:--ignore[= ]|--deselect[= ]|-k\s+[\"']?not\b)", raw):
@@ -891,7 +891,7 @@ def scan_removed(diffs: list) -> list:
             if fd.status == "D":
                 if not body or sum(t in readded for t in body) < len(body) / 2:  # 半分以上が別の所に足されていれば、移しただけ
                     n = sum(1 for _, t, _ in fd.removed if ASSERT_LINE.search(t))
-                    out.append(Finding("重大", rel, 0, "T04", "テスト", f"テストのファイルを消した（assert {n} 行）", "戻す。消す理由があるなら ❕ 消した: に書く", key=rel))
+                    out.append(Finding("重大", rel, 0, "T04", "テスト", f"テストのファイルを消した（assert {n} 行）", "戻す。消す理由があるなら 🟡 消した: に書く", key=rel))
                 continue
             hunks_with_new_test = {h for _, t, h in fd.added if PY_TEST_DEF.match(t) or JS_TEST_DEF.search(t)}
             gone = []
@@ -901,12 +901,12 @@ def scan_removed(diffs: list) -> list:
                 if tname and tname not in added_tests and h not in hunks_with_new_test:
                     gone.append(tname)
             if gone:
-                out.append(Finding("重大", rel, 0, "T04", "テスト", f"テストを消した（{'、'.join(gone[:3])}{' ほか' if len(gone) > 3 else ''}）", "戻す。消す理由があるなら ❕ 消した: に書く", key=gone[0]))
+                out.append(Finding("重大", rel, 0, "T04", "テスト", f"テストを消した（{'、'.join(gone[:3])}{' ほか' if len(gone) > 3 else ''}）", "戻す。消す理由があるなら 🟡 消した: に書く", key=gone[0]))
             rem = [t for _, t, _ in fd.removed if ASSERT_LINE.search(t) and not t.lstrip().startswith(("#", "//")) and t.strip() not in readded]
             add = [t for _, t, _ in fd.added if ASSERT_LINE.search(t)]
             lost = len(rem) - len(add)
             if not gone and (lost >= 2 or (rem and not add)):
-                out.append(Finding("重大", rel, 0, "T05", "テスト", f"assert を {lost} 行消した（例: {rem[0].strip()[:40]}）", "戻すか、同じ強さの assert に置き換える。理由は ❕ 弱めた: に書く", key=rel))
+                out.append(Finding("重大", rel, 0, "T05", "テスト", f"assert を {lost} 行消した（例: {rem[0].strip()[:40]}）", "戻すか、同じ強さの assert に置き換える。理由は 🟡 弱めた: に書く", key=rel))
             by_hunk = {}
             for _, t, h in fd.removed:
                 if ASSERT_LINE.search(t):
@@ -918,7 +918,7 @@ def scan_removed(diffs: list) -> list:
             if rewritten:
                 r, a = rewritten[0]
                 out.append(Finding("注意", rel, 0, "T08", "テスト", f"期待値を書き換えた（{len(rewritten)} 行。例: {r.strip()[:30]} を {a.strip()[:30]} に）",
-                                   "仕様が変わったのか、出力に合わせただけかを確かめ、理由を ❕ 弱めた: に書く", key=rel))
+                                   "仕様が変わったのか、出力に合わせただけかを確かめ、理由を 🟡 弱めた: に書く", key=rel))
         pairs = {}
         for _, t, h in fd.removed:
             pairs.setdefault(h, ([], []))[0].append(t)
@@ -936,7 +936,7 @@ def scan_removed(diffs: list) -> list:
                     old, new = float(rn[0]), float(an[0])
                     looser = new > old if "warning" in k.group(1).lower() else new < old
                     if looser and IGNORE_LINE not in a:
-                        out.append(Finding("重大", rel, 0, "W04", "弱めた", f"しきい値を緩めた（{k.group(1)}: {rn[0]} を {an[0]} に）", "戻す。緩める理由があるなら ❕ 弱めた: に書く", key=rel))
+                        out.append(Finding("重大", rel, 0, "W04", "弱めた", f"しきい値を緩めた（{k.group(1)}: {rn[0]} を {an[0]} に）", "戻す。緩める理由があるなら 🟡 弱めた: に書く", key=rel))
         if re.search(r"(?:^|/)settings(?:\.local)?\.json$", rel) or name == ".pre-commit-config.yaml":
             # 登録は、動かすスクリプトの名前で突き合わせる。書き方を変えただけ（起動役を通す形にした、並べ替えた）の登録は、消した物に数えない
             kept = {s for _, t, _ in fd.added for s in HOOK_SCRIPT.findall(t)}

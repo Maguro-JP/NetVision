@@ -116,8 +116,33 @@ class Judge(unittest.TestCase):
             self.assertEqual(load(str(p)), [{"id": "x"}])
             p.write_text(json.dumps([{"id": "y"}]), encoding="utf-8")
             self.assertEqual(load(str(p)), [{"id": "y"}])
-        self.assertEqual(repo_of("Maguro-JP/DigiMon の long-dev。docs/ROADMAP.md を読む"), "DigiMon")
+        self.assertEqual(repo_of("Maguro-JP/Repo-A の long-dev。docs/ROADMAP.md を読む"), "Repo-A")
         self.assertIsNone(repo_of("docs/ROADMAP.md だけ"))
+
+    def test_failed_without_a_reason_is_checked_before_nudging(self):
+        # 一覧には落ちた理由（post_turn_summary.status_detail）が無いことがある。見ずに催促すると、週の上限で止まったセッションを起こそうとする
+        sessions = [sess("s_nolimit", "理由の無い落ちた", bucket="SESSION_STATUS_BUCKET_FAILED", days=1, parent_session_id="p"),
+                    sess("s_known", "理由のある落ちた", bucket="SESSION_STATUS_BUCKET_FAILED", days=1, parent_session_id="p", post_turn_summary={"status_detail": "error"})]
+        triggers = [trig("t1", "s_nolimit", "Maguro-JP/Demo の long-dev"), trig("t2", "s_known", "Maguro-JP/Demo の long-dev")]
+        rows, actions = judge(sessions, triggers, NOW)
+        self.assertEqual([a["id"] for a in actions["check"]], ["s_nolimit"])
+        self.assertEqual([a["id"] for a in actions["nudge"]], ["s_known"])  # 理由が一覧にあれば、これまでどおり
+        for detail, verdict in (("You've hit your weekly limit", "上限で止まった"), ("rejected", "上限で止まった"), ("tool error: exit 1", "落ちた")):
+            rows, actions = judge(sessions, triggers, NOW, details={"s_nolimit": detail})
+            self.assertEqual({r[0]: r[2] for r in rows}["理由の無い落ちた"], verdict, detail)
+            self.assertEqual(actions["check"], [], detail)
+            self.assertEqual("s_nolimit" in [a["id"] for a in actions["nudge"]], verdict == "落ちた", detail)
+        # 本物の入り口（--details のファイル）でも同じ
+        with tempfile.TemporaryDirectory() as d:
+            s, t, out, det = (Path(d) / n for n in ("s.json", "t.json", "a.json", "d.json"))
+            s.write_text(json.dumps(sessions[:1]), encoding="utf-8")
+            t.write_text(json.dumps(triggers[:1]), encoding="utf-8")
+            det.write_text(json.dumps({"s_nolimit": {"post_turn_summary": {"status_detail": "weekly limit"}}}), encoding="utf-8")
+            base = [sys.executable, str(HERE / "judge.py"), "--sessions", str(s), "--triggers", str(t), "--json", str(out)]
+            self.assertIn("理由を見る 1", subprocess.run(base, capture_output=True, text=True, check=True).stdout)
+            r = subprocess.run(base + ["--details", str(det)], capture_output=True, text=True, check=True)
+            self.assertIn("上限で止まった", r.stdout)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["nudge"], [])
 
 
 if __name__ == "__main__":

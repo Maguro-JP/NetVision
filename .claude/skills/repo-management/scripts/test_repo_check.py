@@ -44,6 +44,10 @@ pip install -e .
 python3 app.py docs/
 ```
 
+## 開発に使っている物
+
+Python 3 で書き、Claude Code で開発しています。
+
 ## ライセンス
 
 MIT License。[LICENSE](LICENSE) を見てください。

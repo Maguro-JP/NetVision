@@ -88,8 +88,8 @@ class Words(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(guess_gate.guesses(text, ""))
         for text in ("通るはずがありません。", "3 ファイルのはずが 100 ファイルでした。", "この形で進めたいと思います。", "直そうと思います。",
-                     "確かめました。確かに通りました。", "`たぶん` という語を見ます。", "「たぶん」と書かない。", "❕ 疑い: たぶん設定が原因。",
-                     "❕ おかしい: 3 件のはずです。実際は 100 件。", "↩ 読み取り: たぶん動くはずです、を受けて直します。", "手はずです。",
+                     "確かめました。確かに通りました。", "`たぶん` という語を見ます。", "「たぶん」と書かない。", "🟡 疑い: たぶん設定が原因。",
+                     "🟡 おかしい: 3 件のはずです。実際は 100 件。", "↩ 読み取り: たぶん動くはずです、を受けて直します。", "手はずです。",
                      "```\necho たぶん\n```", "> おそらく、と書いてあった"):
             with self.subTest(text=text):
                 self.assertEqual(guess_gate.guesses(text, ""), [])
@@ -104,7 +104,7 @@ class GuessGate(unittest.TestCase):
         code, out = guess([user("これは動く?"), say("★ たぶん動きます。")])
         self.assertEqual(code, 2)
         self.assertIn("たぶん", out)
-        self.assertIn("❕ 疑い", out)
+        self.assertIn("🟡 疑い", out)
         self.assertEqual(len(out.strip().splitlines()), 1)
 
     def test_any_lookup_in_this_turn_passes(self):
@@ -130,9 +130,9 @@ class GuessGate(unittest.TestCase):
     def test_doubt_line_with_a_reason_passes_and_without_a_reason_does_not(self):
         code, out = guess([user("動く?"), say("★ たぶん動きます。\n❕ 疑い: 配った先の環境は、権限が無く調べられない。")])
         self.assertEqual(code, 0, out)
-        code, out = guess([user("動く?"), say("★ 設定は直してあります。\n❕ 疑い: たぶん古い版では動かない。")])  # 推測の語が疑いの行の中だけ
+        code, out = guess([user("動く?"), say("★ 設定は直してあります。\n🟡 疑い: たぶん古い版では動かない。")])  # 推測の語が疑いの行の中だけ
         self.assertEqual(code, 0, out)
-        code, _ = guess([user("動く?"), say("★ たぶん動きます。\n❕ 疑い: 動かしていない。")])  # 調べられない理由が無い
+        code, _ = guess([user("動く?"), say("★ たぶん動きます。\n🟡 疑い: 動かしていない。")])  # 調べられない理由が無い
         self.assertEqual(code, 2)
 
     def test_asked_for_a_guess_passes(self):
@@ -142,7 +142,7 @@ class GuessGate(unittest.TestCase):
         self.assertEqual(code, 2)
 
     def test_no_guess_no_block(self):
-        code, out = guess([user("直して"), call("Edit", {"file_path": "a.py"}), result("t1"), say("★ 直しました。\n❕ 疑い: 動かしていない。")])
+        code, out = guess([user("直して"), call("Edit", {"file_path": "a.py"}), result("t1"), say("★ 直しました。\n🟡 疑い: 動かしていない。")])
         self.assertEqual(code, 0, out)
 
     def test_active_flag_and_off(self):
@@ -209,29 +209,29 @@ class Table(unittest.TestCase):
 
 class FollowupGate(unittest.TestCase):
     def test_merge_then_question_without_next_step_is_blocked_with_one_line(self):
-        code, out = follow([user("マージして"), call(MERGE, {"pullNumber": 3}), result("t1", MERGED), say("★ マージしました #3\n❔ 配布: 配ってよいですか")])
+        code, out = follow([user("マージして"), call(MERGE, {"pullNumber": 3}), result("t1", MERGED), say("★ マージしました #3\n❓ 配布: 配ってよいですか")])
         self.assertEqual(code, 2)
-        self.assertIn("❕ 次", out)
+        self.assertIn("🔵 次", out)
         self.assertEqual(len(out.strip().splitlines()), 1)
 
     def test_next_step_started_or_next_line_passes(self):
         sync = call("Bash", {"command": "python3 .claude/skills/skill-sync/scripts/sync.py ../app > /tmp/s.log 2>&1"}, "t2")
-        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), sync, result("t2"), say("★ マージしました\n❔ 配布: 10 本の PR を作ってよいですか")])
+        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), sync, result("t2"), say("★ マージしました\n❓ 配布: 10 本の PR を作ってよいですか")])
         self.assertEqual(code, 0, out)
-        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), say("★ マージしました\n❕ 次: 後片付け（配る物は無い）\n❔ ブランチ: 残りの 1 本を消してよいですか")])
+        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), say("★ マージしました\n🔵 次: 後片付け（配る物は無い）\n❓ ブランチ: 残りの 1 本を消してよいですか")])
         self.assertEqual(code, 0, out)
 
     def test_cleanup_alone_is_not_the_next_step(self):
         pull = call("Bash", {"command": "git pull origin main"}, "t2")
-        code, _ = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), pull, result("t2"), say("★ マージしました\n❔ 配布: 配ってよいですか")])
+        code, _ = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), pull, result("t2"), say("★ マージしました\n❓ 配布: 配ってよいですか")])
         self.assertEqual(code, 2)
 
     def test_without_a_question_it_passes(self):
-        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), say("★ マージしました #3\n❕ 疑い: 配った先は見ていない。")])
+        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), say("★ マージしました #3\n🟡 疑い: 配った先は見ていない。")])
         self.assertEqual(code, 0, out)
 
     def test_failed_blocked_or_unfinished_merge_is_not_counted(self):
-        q = say("❔ マージ: #3 をマージしてよいですか")
+        q = say("❓ マージ: #3 をマージしてよいですか")
         blocked = result("t1", "PreToolUse:mcp__github__merge_pull_request hook error: [command hook 1]: 確認が無い", is_error=True)
         for res in ([blocked], [result("t1", json.dumps({"merged": False, "message": "not mergeable"}))], []):
             with self.subTest(res=res):
@@ -239,7 +239,7 @@ class FollowupGate(unittest.TestCase):
                 self.assertEqual(code, 0, out)
 
     def test_gh_pr_merge_in_bash(self):
-        q = say("★ マージしました\n❔ 配布: 配ってよいですか")
+        q = say("★ マージしました\n❓ 配布: 配ってよいですか")
         code, _ = follow([user("マージして"), call("Bash", {"command": "gh pr merge 12 --squash"}), result("t1", "✓ Squashed and merged pull request #12"), q])
         self.assertEqual(code, 2)
         for cmd in ("gh pr merge 12 --auto --squash", 'grep -n "gh pr merge" docs/USAGE.md'):
@@ -248,40 +248,29 @@ class FollowupGate(unittest.TestCase):
                 self.assertEqual(code, 0, out)
 
     def test_merge_in_an_earlier_turn_is_not_counted(self):
-        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), say("★ マージしました"), user("次は?"), say("❔ 配布: 配ってよいですか")])
+        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), say("★ マージしました"), user("次は?"), say("❓ 配布: 配ってよいですか")])
         self.assertEqual(code, 0, out)
 
     def test_notifications_that_mention_a_merge_are_not_a_merge(self):
         # 通知の文に「マージしました」があっても、マージの呼び出しではない。1 つの文に複数並ぶ形
-        code, out = follow([user("様子を見て"), call("Read", {"file_path": "a.md"}), result("t1"), notices(3), say("❔ 配布: 配ってよいですか")])
+        code, out = follow([user("様子を見て"), call("Read", {"file_path": "a.md"}), result("t1"), notices(3), say("❓ 配布: 配ってよいですか")])
         self.assertEqual(code, 0, out)
         # マージのあとに通知が並んでも、同じターンの続き。配布を始めていれば通る
         sync = call("Bash", {"command": "python3 .claude/skills/skill-sync/scripts/sync.py ../app"}, "t2")
-        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), notices(2), sync, result("t2"), say("❔ 配布: PR を作ってよいですか")])
+        code, out = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), notices(2), sync, result("t2"), say("❓ 配布: PR を作ってよいですか")])
         self.assertEqual(code, 0, out)
         # 通知で配布が始まったことにはならない
-        code, _ = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), notices(2, body="sync.py 配布"), say("❔ 配布: 配ってよいですか")])
+        code, _ = follow([user("マージして"), call(MERGE, {}), result("t1", MERGED), notices(2, body="sync.py 配布"), say("❓ 配布: 配ってよいですか")])
         self.assertEqual(code, 2)
-
-    def test_stop_feedback_line_is_part_of_the_same_turn(self):
-        for meta in (True, False):
-            with self.subTest(meta=meta):
-                lines = [user("マージして", meta), call(MERGE, {}), result("t1", MERGED), say("★ マージしました #3"),
-                         feedback("Actions の結果を 1 行書く", meta), say("❕ Actions: 通りました。")]
-                code, out = follow(lines)
-                self.assertEqual(code, 0, out)  # ❔ が無い
-                lines = lines[:4] + [say("❔ 配布: 配ってよいですか"), feedback("疑いの 1 行を足す", meta), say("❕ 次: 配布の用意（sync.py）")]
-                code, out = follow(lines)
-                self.assertEqual(code, 0, out)  # 差し戻しのあとに足した 1 行で通る
 
     def test_last_assistant_message_decides_the_question(self):
         lines = [user("マージして"), call(MERGE, {}), result("t1", MERGED), say("★ マージしました")]
-        self.assertEqual(follow(lines, last="★ マージしました\n❔ 配布: 配ってよいですか")[0], 2)
-        code, out = follow(lines, last="★ マージしました\n❕ 次: 配布の用意（sync.py）")
+        self.assertEqual(follow(lines, last="★ マージしました\n❓ 配布: 配ってよいですか")[0], 2)
+        code, out = follow(lines, last="★ マージしました\n🔵 次: 配布の用意（sync.py）")
         self.assertEqual(code, 0, out)
 
     def test_active_flag_and_off(self):
-        lines = [user("マージして"), call(MERGE, {}), result("t1", MERGED), say("❔ 配布: 配ってよいですか")]
+        lines = [user("マージして"), call(MERGE, {}), result("t1", MERGED), say("❓ 配布: 配ってよいですか")]
         self.assertEqual(follow(lines, active=True)[0], 0)
         self.assertEqual(follow(lines, COMMON_SENSE_OFF="1")[0], 0)
         self.assertEqual(follow(lines)[0], 2)

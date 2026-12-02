@@ -86,7 +86,7 @@ def start_line(root=None) -> str:
     if block:
         parts.append(f"直していない致命的なバグが {len(block)} 件（{_bf.short(block[0])}）。何よりも先に直し、修正版を出す")
     if wait:
-        parts.append(f"修正版の確認待ちが {len(wait)} 件（{_bf.short(wait[0])}）。返事があり次第、PR・マージ・Release まで出す")
+        parts.append(f"修正版の確認待ちが {len(wait)} 件（{_bf.short(wait[0])}）。聞かずに PR・マージ・Release とタグまで出す")
     if heavy:
         parts.append(f"重いバグが {len(heavy)} 件（{_bf.short(heavy[0])}）。今日の開発の最初に直す")
     return ("バグの帳簿: " + "。".join(parts) + "（bug-first）") if parts else ""

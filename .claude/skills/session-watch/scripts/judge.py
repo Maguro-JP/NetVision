@@ -7,12 +7,15 @@ AI が作ったセッションは AI が責任を持って管理する。催促�
 消すのは AI が作ったものだけ。
 MCP の一覧は Python から呼べないので、セッションが `list_sessions` と `list_triggers` の結果を JSON のファイルに書き、ここに渡す。
 
-使い方: judge.py --sessions sessions.json --triggers triggers.json [--clones /home/user] [--no-fetch] [--days 3] [--json actions.json] [--now ISO]
+使い方: judge.py --sessions sessions.json --triggers triggers.json [--details details.json] [--clones /home/user] [--no-fetch] [--days 3] [--json actions.json] [--now ISO]
   sessions.json: list_sessions の結果（{"ccr":{"data":[...]}} でも {"data":[...]} でも [...] でもよい）。複数ページは配列をつなげる
   triggers.json: list_triggers の結果（同じ形）。include_completed を付けたものでもよい
+  details.json: 落ちたセッションの理由。{"<セッションの id>": "<get_session の post_turn_summary.status_detail>"}。
+    一覧（list_sessions）には落ちた理由が無いことが多く、理由を見ずに催促すると、週の上限で止まったセッションを起こそうとする。
+    理由の無い落ちたセッションは「理由を見る」と出る（actions の check）。get_session で取った理由をここに渡して、もう一度判定する
   --clones: リポジトリの clone の親。ルーティンのプロンプトの owner/repo から、成果（コミット）が増えているかを見る
 出力: Markdown の表（標準出力）と、--json に処置の一覧
-  {"archive": [...], "disable": [...], "nudge": [{"id","title","trigger","text","interrupt","why"}], "human_skipped": N}
+  {"archive": [...], "disable": [...], "check": [{"id","title"}], "nudge": [{"id","title","trigger","text","interrupt","why"}], "human_skipped": N}
   nudge の trigger があれば fire_trigger(text)。無ければ create_trigger（紐づけ先 = そのセッション、スケジュール無し）→ fire_trigger → 消す。
   interrupt が真なら、先に interrupt_session で止める
 """
@@ -26,7 +29,7 @@ import sys
 from pathlib import Path
 
 LIMIT = re.compile(r"weekly limit|rate limit|rejected|上限", re.I)
-# PR を作る・マージする・main に push する確認は、ユーザーの ❔ への返事でしか進まない（pr_gate）。催促しても動かないので待つ
+# PR を作る・マージする・main に push する確認は、ユーザーの ❓ への返事でしか進まない（pr_gate）。催促しても動かないので待つ
 PR_WAIT = re.compile(r"\bPRs?\b|マージ|\bmerge\b|\bpush\b|\bmain\b|リリース|\brelease\b|タグ", re.I)
 REPO = re.compile(r"\b([\w.-]+)/([\w.-]+)\b")
 AI_TAGS = ("feedback-session:", "ciel:", "config:meta-mcp-own-entry")
@@ -44,6 +47,21 @@ def load(path: str):
         d = d.get("ccr", d)
         d = d.get("data", d)
     return d if isinstance(d, list) else []
+
+
+def load_details(path: str) -> dict:
+    """セッションの id から、落ちた理由（status_detail）への対応。{id: 文字列}、{id: get_session の結果}、get_session の結果の配列を受ける。"""
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(d, dict):
+        d = d.get("ccr", d)
+        d = d["data"] if isinstance(d, dict) and isinstance(d.get("data"), list) else d
+    items = {x.get("id"): x for x in d if isinstance(x, dict)} if isinstance(d, list) else d
+
+    def reason(v):
+        if isinstance(v, dict):
+            v = (v.get("post_turn_summary") or {}).get("status_detail") or v.get("status_detail")
+        return str(v) if v else ""
+    return {k: reason(v) for k, v in items.items() if k and reason(v)}
 
 
 def when(s: str):
@@ -102,13 +120,13 @@ def commits_since(clones: Path, repo: str, days: int, fetch: bool):
     return len([l for l in r.stdout.splitlines() if l.strip()]) if r.returncode == 0 else None
 
 
-def judge(sessions, triggers, now, clones=None, days=3, fetch=False):
+def judge(sessions, triggers, now, clones=None, days=3, fetch=False, details=None):
     bound = {}
     for t in triggers:
         sid = t.get("persistent_session_id")
         if sid:
             bound.setdefault(sid, []).append(t)
-    rows, actions = [], {"archive": [], "disable": [], "nudge": [], "human_skipped": 0}
+    rows, actions = [], {"archive": [], "disable": [], "check": [], "nudge": [], "human_skipped": 0}
     for s in sessions:
         sid, title = s.get("id", ""), (s.get("title") or "")[:40]
         status, bucket = s.get("session_status", ""), s.get("status_bucket", "")
@@ -122,7 +140,8 @@ def judge(sessions, triggers, now, clones=None, days=3, fetch=False):
         upd = when(s.get("updated_at") or "")
         idle = (now - upd).days if upd else 999
         summ = s.get("post_turn_summary") or {}
-        detail = " ".join(str(summ.get(k, "")) for k in ("status_detail", "needs_action", "recent_action"))[:80]
+        reason = (details or {}).get(sid) or str(summ.get("status_detail") or "")
+        detail = " ".join(x for x in (reason, str(summ.get("needs_action") or ""), str(summ.get("recent_action") or "")) if x)[:80]
         keep = "feedback-session:keep" in (s.get("tags") or [])
 
         def nudge(verdict, interrupt=False):
@@ -134,7 +153,7 @@ def judge(sessions, triggers, now, clones=None, days=3, fetch=False):
         if "BLOCKED" in bucket or "REQUIRES_ACTION" in status:
             need = str(summ.get("needs_action") or detail)
             if PR_WAIT.search(need):
-                verdict, why, act = "答え待ち", f"{idle} 日。PR の確認（{need[:60]}）", "待機（PR はユーザーの ❔ の返事でしか進まない。催促しない）"
+                verdict, why, act = "答え待ち", f"{idle} 日。PR の確認（{need[:60]}）", "待機（PR はユーザーの ❓ の返事でしか進まない。催促しない）"
             elif ai:
                 verdict, why, act = "答え待ち", f"{idle} 日。{need[:60]}", nudge("答え待ち")
             else:
@@ -142,6 +161,9 @@ def judge(sessions, triggers, now, clones=None, days=3, fetch=False):
         elif "FAILED" in bucket:
             if LIMIT.search(detail):
                 verdict, why, act = "上限で止まった", detail, "待機（戻ったら次の実行で動く）"
+            elif not reason:
+                verdict, why, act = "理由を見る", "一覧に落ちた理由が無い", "理由を見る（get_session の post_turn_summary.status_detail を --details で渡す。weekly limit か rejected なら待機）"
+                actions["check"].append({"id": sid, "title": title})
             elif enabled:
                 verdict, why, act = "落ちた", detail, nudge("落ちた")
             elif idle >= days and not keep:
@@ -185,7 +207,7 @@ def judge(sessions, triggers, now, clones=None, days=3, fetch=False):
                 actions["disable"].append({"id": t.get("id"), "title": name, "why": why})
             else:
                 rows.append((name, "ルーティン", "宙に浮いたルーティン", "紐づけ先が一覧に無い（人のセッションか、一覧の外）", "待機（触らない）"))
-    order = {"サボり": 0, "宙に浮いたルーティン": 0, "落ちた": 1, "動いたまま止まっている": 2, "答え待ち": 3, "分からない": 4, "無駄": 5, "上限で止まった": 7, "回っている": 8, "動いている": 9, "待機": 10}
+    order = {"サボり": 0, "宙に浮いたルーティン": 0, "理由を見る": 1, "落ちた": 1, "動いたまま止まっている": 2, "答え待ち": 3, "分からない": 4, "無駄": 5, "上限で止まった": 7, "回っている": 8, "動いている": 9, "待機": 10}
     rows.sort(key=lambda r: order.get(r[2], 99))
     return rows, actions
 
@@ -197,7 +219,8 @@ def render(rows, actions, now) -> str:
         L.append("| " + " | ".join(str(x).replace("|", "／") for x in r) + " |")
     waits = sum(1 for r in rows if r[4].startswith("待機"))
     stops = sum(1 for a in actions["nudge"] if a.get("interrupt"))
-    L += ["", f"処置: 消す {len(actions['archive'])}、無効にする {len(actions['disable'])}、催促 {len(actions['nudge'])}（うち止めてから {stops}）、待機 {waits}。"
+    checks = f"、理由を見る {len(actions['check'])}" if actions["check"] else ""
+    L += ["", f"処置: 消す {len(actions['archive'])}、無効にする {len(actions['disable'])}、催促 {len(actions['nudge'])}（うち止めてから {stops}）、待機 {waits}{checks}。"
           f"人が開いたセッション {actions['human_skipped']} 本は見ない"]
     return "\n".join(L)
 
@@ -206,6 +229,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sessions", required=True)
     ap.add_argument("--triggers", required=True)
+    ap.add_argument("--details", help="落ちたセッションの理由（id から status_detail への対応の JSON）")
     ap.add_argument("--clones")
     ap.add_argument("--no-fetch", action="store_true", help="clone を取り直さない（テスト用。取り直さないと古い clone で動いているものがサボりに見える）")
     ap.add_argument("--days", type=int, default=3)
@@ -213,7 +237,8 @@ def main() -> int:
     ap.add_argument("--now")
     a = ap.parse_args()
     now = when(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
-    rows, actions = judge(load(a.sessions), load(a.triggers), now, Path(a.clones) if a.clones else None, a.days, not a.no_fetch)
+    rows, actions = judge(load(a.sessions), load(a.triggers), now, Path(a.clones) if a.clones else None, a.days, not a.no_fetch,
+                           load_details(a.details) if a.details else None)
     print(render(rows, actions, now))
     if a.json:
         Path(a.json).write_text(json.dumps(actions, ensure_ascii=False, indent=1), encoding="utf-8")

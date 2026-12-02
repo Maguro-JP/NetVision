@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Stop フック: 当たり前の次の手順を始めずに、❔ で終えるのを差し戻す。
+"""Stop フック: 当たり前の次の手順を始めずに、❓ で終えるのを差し戻す。
 
 ユーザーの指摘: AI が当たり前のことをやってくれない。
 見るのは 4 つがそろったとき。組は references/followups.md の「機械で見る組」の表から読む（機械で見られる組だけ）。
   1. このターンで、表の「したこと」に当たる呼び出しが成功している（例: PR のマージ）
   2. そのあとに、表の「次の手順」に当たる呼び出しが無い（例: 配布の開始）
-  3. そのあとの返答に「❕ 次: …」の行が無い
-  4. 返答が ❔ で終わっている（次の手順を始めずに、ユーザーの返事を待っている）
+  3. そのあとの返答に「🔵 次: …」の行が無い
+  4. 返答が ❓ で終わっている（次の手順を始めずに、ユーザーの返事を待っている）
 止められた呼び出し（フックの差し戻し、エラー）と、結果のまだ無い呼び出しは、成功に数えない。
 表が無い・読めないときは何もしない。
 
@@ -24,8 +24,8 @@ import _cs  # noqa: E402
 
 TABLE = Path(__file__).resolve().parent.parent / "references" / "followups.md"
 HEAD = "## 機械で見る組"
-NEXT_LINE = re.compile(r"^\s*[❕!]\s*次[:：]\s*\S", re.M)
-QUESTION = re.compile(r"^\s*[❔?]\s*\S", re.M)
+NEXT_LINE = re.compile(r"^\s*[❕🔵❗!✅❌🟡]\s*次[:：]\s*\S", re.M)
+QUESTION = re.compile(r"^\s*[❔❓?]\s*\S", re.M)
 # PreToolUse のフックに止められた結果。is_error が付かない形でも文に出る
 BLOCKED = re.compile(r"hook error|PreToolUse[^\n]{0,60}(?:blocked|denied|returned)|blocking hook|<tool_use_error>", re.I)
 NOT_DONE = re.compile(r'"merged"\s*:\s*false')
@@ -89,7 +89,7 @@ def main() -> int:
     row = problem(turns[-1], last if isinstance(last, str) else "", table)
     if row is None:
         return 0
-    print(f"{row['msg']}。次の手順を始めるか、「❕ 次: <次の手順と、いま始めたこと>」を 1 行足す（common-sense）", file=sys.stderr)
+    print(f"{row['msg']}。次の手順を始めるか、「🔵 次: <次の手順と、いま始めたこと>」を 1 行足す（common-sense）", file=sys.stderr)
     return 2
 
 

@@ -88,20 +88,20 @@ class Gate(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def test_failed_create_trigger_is_not_counted(self):
-        code, out = gate([user("毎日回して"), trigger(create_new_session_on_fire=True), result("g1", "hook error: blocked", is_error=True), say("❕ 作成は止められました。")])
+        code, out = gate([user("毎日回して"), trigger(create_new_session_on_fire=True), result("g1", "hook error: blocked", is_error=True), say("🔵 作成は止められました。")])
         self.assertEqual(code, 0, out)
 
     def test_users_instruction_escape_and_active_flag(self):
         lines = [user("新しいセッションで long-dev を回して"), CREATE, CREATED, trigger(persistent_session_id=NEW),
-                 say("★ 作りました\n❕ 紐づけ: 新しいセッション（ユーザーの指示）")]
+                 say("★ 作りました\n🔵 紐づけ: 新しいセッション（ユーザーの指示）")]
         code, out = gate(lines)
         self.assertEqual(code, 0, out)
         code, _ = gate([user("回して"), CREATE, CREATED, trigger(persistent_session_id=NEW), say("★")], active=True)
         self.assertEqual(code, 0)
-        lines[-1] = say("★ 作りました\n❕ 紐づけ: 新しいセッション（ユーザーのセッションが無い）")
+        lines[-1] = say("★ 作りました\n🔵 紐づけ: 新しいセッション（ユーザーのセッションが無い）")
         code, out = gate(lines)
         self.assertEqual(code, 0, out)
-        lines[-1] = say("★ 作りました\n❕ 紐づけ: 新しいセッションにしました")  # 理由の無い行では通さない
+        lines[-1] = say("★ 作りました\n🔵 紐づけ: 新しいセッションにしました")  # 理由の無い行では通さない
         self.assertEqual(gate(lines)[0], 2)
 
     def test_child_session_must_not_make_a_dev_routine(self):
@@ -112,7 +112,7 @@ class Gate(unittest.TestCase):
         self.assertEqual(len(out.strip().splitlines()), 1)
         code, out = gate([first, say("★ FB x: branch（abc1234）")])
         self.assertEqual(code, 0, out)
-        code, _ = gate([first, trigger(), say("★\n❕ 紐づけ: 新しいセッション（ユーザーの指示）")])  # 子は理由の行でも通さない
+        code, _ = gate([first, trigger(), say("★\n🔵 紐づけ: 新しいセッション（ユーザーの指示）")])  # 子は理由の行でも通さない
         self.assertEqual(code, 2)
         # 人が開いたセッションで、あとの発言にその語が出ても子とは見ない
         code, out = gate([user("long-dev を回して"), say("★"), user("親のセッションから分けた子は?"), trigger(), say("★")])

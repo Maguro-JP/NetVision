@@ -35,7 +35,7 @@ ROWS = [
     tool_result(),
     user("週報も書いて"),
     user("This session is being continued from a previous conversation that ran out of context. Summary: 1. Primary Request"),
-    assistant("❕ 週報: 書きました。\n❔ 配布: 8 本に今配りますか。"),
+    assistant("🔵 週報: 書きました。\n❓ 配布: 8 本に今配りますか。"),
 ]
 
 
@@ -65,7 +65,7 @@ class Brief(unittest.TestCase):
         self.assertIn("読み取り", out)
         self.assertIn("前の一言: 週報も書いて", out)
         self.assertIn("自分の行: ★ スキル", out)
-        self.assertIn("答え待ちの ❔: ❔ 配布", out)
+        self.assertIn("答え待ちの ❓: ❓ 配布", out)
 
     def test_notice_and_tool_result_are_not_context(self):
         out = self.run_hook("やれ")

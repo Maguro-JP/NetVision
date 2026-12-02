@@ -81,8 +81,15 @@ class AddAndSet(Base):
         self.assertEqual(got["状態"], "未修正")
         self.assertIn("1 行目", got["再現の手順"])
 
+    def test_sample_does_not_share_an_id_with_real_sections(self):
+        # 見本は帳簿にそのまま写る。見本が B-001 だと、1 件目の本物と同じ番号が 2 つ並ぶ（B-016）
+        bugs.add(self.root, "保存のあとに起動しない")
+        self.assertEqual(self.text().count("## B-001"), 1)
+
     def test_set_changes_the_real_section_not_the_sample(self):
-        # ひな形の見本も「## B-001」で始まる。書き換えるのは、コメントの外の節
+        # 前のひな形から作った帳簿には、コメントの中に「## B-001」の見本が残っている。書き換えるのは、コメントの外の節
+        (self.root / bugs.FILE).parent.mkdir(parents=True)
+        (self.root / bugs.FILE).write_text("# バグの帳簿\n\n<!-- 節の形\n\n## B-001 保存のあとに起動しない\n- 重さ: 致命的\n- 状態: 未修正\n-->\n", encoding="utf-8")
         bugs.add(self.root, "保存のあとに起動しない")
         b = bugs.set_fields(self.root, "B-001", {"状態": "修正済み", "直したコミット": "abc1234", "修正版": "v1.2.4"})
         self.assertEqual(b["状態"], "修正済み")

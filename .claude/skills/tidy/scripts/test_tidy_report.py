@@ -2,6 +2,7 @@
 """tidy_report.py を、作ったリポジトリで確かめる。"""
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,8 +24,11 @@ class TidyReport(unittest.TestCase):
             (repo / "empty").mkdir()
             g("add", "-A")
             g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "a")
-            env = dict(os.environ, PATH="/nonexistent")  # gh と git は絶対パスで呼ばない設計ではないので、gh が無い状態を作る
-            r = subprocess.run([sys.executable, "-I", str(SCRIPT)], cwd=str(repo), capture_output=True, text=True)
+            # gh の有無で結果が変わらないように、git だけを置いた PATH で動かす（gh が入っていても使えない状態にする）
+            with tempfile.TemporaryDirectory() as bin_dir:
+                (Path(bin_dir) / "git").symlink_to(shutil.which("git"))
+                env = dict(os.environ, PATH=bin_dir)
+                r = subprocess.run([sys.executable, "-I", str(SCRIPT)], cwd=str(repo), capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("余計なファイル", r.stdout)
             self.assertIn("a.pyc", r.stdout)

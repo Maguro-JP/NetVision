@@ -5,12 +5,12 @@
 帳簿に書いただけでは、次のターンにはもう別の作業をしている。致命的が残っている間は、ほかの開発を先に進めさせない。
 
 差し戻すのは、次が全部そろったとき。
-  1. 帳簿（docs/reports/bugs.md）に、重さが致命的で、状態が未修正か修正中の節がある（確認待ちは、返事を待つ間ほかへ進めるので見ない）
+  1. 帳簿（docs/reports/bugs.md）に、重さが致命的で、状態が未修正か修正中の節がある（確認待ちは、Actions とマージを待つ間ほかへ進めるので見ない）
   2. このターンに、成功した開発の編集（Edit、Write、MultiEdit、NotebookEdit）がある。記録（docs/reports/、docs/knowledge/、LESSONS.md）と、
      リポジトリの外（scratchpad）への書き込みは、開発の編集に数えない
   3. その編集が、致命的の修正ではない。修正と見るのは、帳簿を書き換えた（Edit か bugs.py の --add と --set）、
      呼び出しにその節の番号がある、編集したファイルが修正のブランチ（名前に fix、hotfix、bug）にある、のどれか
-  4. 返答に `❕ バグ: <先にしなかった理由>` の行が無い（ユーザーが別の作業を指示したときは、この 1 行で通る）
+  4. 返答に `🔵 バグ: <先にしなかった理由>` の行が無い（ユーザーが別の作業を指示したときは、この 1 行で通る）
 帳簿が無いリポジトリと、common-sense（会話の記録の読み手）が無いリポジトリでは、何もしない。
 
 環境変数:
@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _bf  # noqa: E402
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-ESCAPE = re.compile(r"^\s*[❕!]\s*バグ[:：]\s*\S", re.M)
+ESCAPE = re.compile(r"^\s*[❕🔵❗!✅❌🟡]\s*バグ[:：]\s*\S", re.M)
 FIX_BRANCH = re.compile(r"(?:^|[/_-])(?:fix|hotfix|bugfix|bug)(?:$|[/_-])", re.I)
 RECORD = re.compile(r"(?:^|/)docs/(?:reports|knowledge)/|(?:^|/)LESSONS\.md$")
 LEDGER_EDIT = re.compile(r"bugs\.py\b[^\n;|&]*\s--(?:add|set)\b")
@@ -122,7 +122,7 @@ def main() -> int:
         return 0
     more = f" ほか {len(edits) - 1} 件" if len(edits) > 1 else ""
     print(f"直していない致命的なバグ（{_bf.short(fatal[0])}）があるのに、別の編集（{edits[0]}{more}）で終えようとしている。"
-          "先に直して修正版を出すか、帳簿の状態を変えるか、「❕ バグ: <先にしなかった理由>」を 1 行足す（bug-first）", file=sys.stderr)
+          "先に直して修正版を出すか、帳簿の状態を変えるか、「🔵 バグ: <先にしなかった理由>」を 1 行足す（bug-first）", file=sys.stderr)
     return 2
 
 

@@ -31,7 +31,13 @@ TOKEN = re.compile(r"\b[a-z][a-z0-9]*-[a-z0-9-]+\b")  # vuln-watch、session-wat
 
 
 def token(line: str):
-    m = TOKEN.search(line)
+    """先頭の語の直後の（）の中にあるスキルの名前。行の先頭や本文に出る名前は、行の見分けに使わない。
+    本文に出ただけの名前で探すと、先頭の語が違う別の行（そのリポジトリ固有の決まり）を、Ciel の行で上書きする。"""
+    rest = line[2:] if line.startswith("- ") else line
+    k = key(line)
+    if not rest.startswith(k) or not rest[len(k):].startswith("（"):
+        return None
+    m = TOKEN.search(rest[len(k) + 1:].split("）", 1)[0])
     return m.group(0) if m else None
 
 

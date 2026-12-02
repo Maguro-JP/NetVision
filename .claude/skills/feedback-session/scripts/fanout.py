@@ -8,12 +8,15 @@
 使い方:
   fanout.py plan --task "<題> | <場所>,<場所> | <手数> | <説明>" [--task ...] [--tasks 作業.json] [--from-reports]
                  [--repo owner/repo] [--branch 親のブランチ] [--parent-model ID] [--permission-mode M]
-                 [--max 3] [--min-steps 10] [--keep 親が持つ場所,...] [--json 出力.json] [--md 出力.md]
+                 [--max 3] [--min-steps 10] [--keep 親が持つ場所,...] [--agents] [--json 出力.json] [--md 出力.md]
   fanout.py record --repo owner/repo --session-id ID --title 題 [--model ID] [--tag T ...] [--branch B] [--archived]
   fanout.py status --repo owner/repo --input get_session の結果.json [--stall-min 10] [--now ISO] [--json]
 
 plan の --task は「|」で区切る。場所・手数・説明は省ける。--tasks は [{"title", "paths", "steps", "detail", "difficulty", "done"}] の JSON。
 --from-reports は docs/reports/deliverables.md の未完成（未着手・進行中）と、docs/reports/pending.md の答えが付いて反映していない項目を読む。
+--agents は、子のセッションではなく Agent ツールのエージェント（run_in_background、isolation: worktree）に分ける形で出す。
+セッションを増やさないと決めたリポジトリと、long-dev・auto-dev のサイクル（親は取りまとめだけをする）で使う。
+エージェントは立てる費用が小さいので、手数の少ない作業も親に残さず、束が 1 本でもエージェントに出す。場所の分からない作業は 1 本の束にまとめる。
 record と status は ~/.claude/state/fanout/ に書く（リポジトリには書かない。public なので ID を残せない）。FANOUT_STATE_DIR で場所を変えられる。
 難易度の語とモデルの ID は references/models.md を読む。
 """
@@ -48,7 +51,7 @@ RULES_PUSH = (
 RULES_DONT = (
     "PR を作らない", "main に push しない", "マージしない", "ほかのリポジトリを clone しない",
     "セッションやルーティンを作らない・消さない・変えない",
-    "ユーザーに質問しない（❔ を出さない。決められないことは「私の推測」と書いて進め、報告に書く）",
+    "ユーザーに質問しない（❓ を出さない。決められないことは「私の推測」と書いて進め、報告に書く）",
 )
 REPORT = ("最後に 1 つの返答で「★ FB {title}: {branch}（<HEAD 7 桁>）」と、足したコミットの一覧、変えたファイル、テストと検査の最後の行、"
           "確かめていないこと、私の推測で決めた値、親に書いてほしい記録を書いて終える。")
@@ -207,31 +210,42 @@ def group(tasks: list) -> list:
 
 
 def plan(tasks: list, cfg: dict, *, repo: str, branch: str, parent_model: str, permission_mode: str = "",
-         max_bundles: int = DEFAULT_MAX, min_steps: int = DEFAULT_MIN_STEPS, keep=()) -> dict:
+         max_bundles: int = DEFAULT_MAX, min_steps: int = DEFAULT_MIN_STEPS, keep=(), agents: bool = False) -> dict:
     keep = [norm_path(k) for k in keep if norm_path(k)]
-    parent_tasks, work = [], []
+    parent_tasks, work, unknown = [], [], []
     for t in tasks:
         t = dict(t, paths=[norm_path(p) for p in t.get("paths") or [] if norm_path(p)])
         t["difficulty"] = difficulty(t, cfg)
         if not isinstance(t.get("steps"), int):
             t["steps"], t["steps_guessed"] = cfg["guess"][t["difficulty"]], True
-        if t["steps"] < min_steps:
+        mine = any(overlap(p, k) for p in t["paths"] for k in keep)
+        if agents:  # エージェントの形では、小さい作業も場所の分からない作業も親に残さない（親は取りまとめだけをする）
+            if mine:
+                parent_tasks.append(dict(t, why="親が持つ場所に触る"))
+            elif t["paths"]:
+                work.append(t)
+            else:
+                unknown.append(t)
+        elif t["steps"] < min_steps:
             parent_tasks.append(dict(t, why=f"{min_steps} 手に満たない"))
         elif not t["paths"]:
             parent_tasks.append(dict(t, why="触る場所が分からない"))
-        elif any(overlap(p, k) for p in t["paths"] for k in keep):
+        elif mine:
             parent_tasks.append(dict(t, why="親が持つ場所に触る"))
         else:
             work.append(t)
-    groups = group(work)
+    groups = group(work) + ([unknown] if unknown else [])  # 場所の分からない物は 1 本の束にまとめる（重なりを確かめられない）
     while len(groups) > max(1, max_bundles):  # 上限を超えたら、手数の少ない束どうしを 1 本にまとめる（その子が順に進める）
         groups.sort(key=lambda g: sum(t["steps"] for t in g))
         groups[0:2] = [groups[0] + groups[1]]
-    out = {"repo": repo, "branch": branch, "parent_model": parent_model, "split": len(groups) >= 2,
-           "parent_tasks": parent_tasks, "bundles": []}
+    out = {"repo": repo, "branch": branch, "parent_model": parent_model, "agents": agents,
+           "split": len(groups) >= (1 if agents else 2), "parent_tasks": parent_tasks, "bundles": []}
     if not out["split"]:
         n = len(groups)
-        out["reason"] = f"独立した {min_steps} 手以上の作業が {n} つ" if n else f"{min_steps} 手以上で場所の分かる作業が無い"
+        if agents:
+            out["reason"] = "エージェントに出す作業が無い"
+        else:
+            out["reason"] = f"独立した {min_steps} 手以上の作業が {n} つ" if n else f"{min_steps} 手以上で場所の分かる作業が無い"
         out["parent_tasks"] += [dict(t, why="分ける相手が無い") for g in groups for t in g]
         return out
     repo_name = repo.split("/")[-1]
@@ -245,11 +259,24 @@ def plan(tasks: list, cfg: dict, *, repo: str, branch: str, parent_model: str, p
              "difficulty": level, "model": model["session"], "agent_model": model["agent"],
              "steps": sum(t["steps"] for t in g), "allow": all_paths[i], "deny": deny, "tasks": g}
         b["prompt"] = prompt(b, repo=repo, branch=branch)
-        b["create_session"] = {"title": b["title"], "source_url": f"https://github.com/{repo}", "source_revision": branch,
-                               "outcome_branch": branch, "model": b["model"], "permission_mode": permission_mode or "<親の permission_mode>",
-                               "tags": b["tags"], "prompt": b["prompt"]}
+        if agents:
+            b["agent"] = agent_call(f"開発 {title}", b["prompt"], b["agent_model"])
+        else:
+            b["create_session"] = {"title": b["title"], "source_url": f"https://github.com/{repo}", "source_revision": branch,
+                                   "outcome_branch": branch, "model": b["model"], "permission_mode": permission_mode or "<親の permission_mode>",
+                                   "tags": b["tags"], "prompt": b["prompt"]}
         out["bundles"].append(b)
     return out
+
+
+def agent_call(description: str, text: str, model) -> dict:
+    """Agent ツールにそのまま渡す欄。裏で動かし（親は取りまとめに戻る）、worktree で切り離す（同時に動く物どうしで作業の木を壊さない）。
+    model は表の Agent の列。None なら省く（親と同じモデルで動く）。"""
+    call = {"description": description[:40], "prompt": text, "subagent_type": "general-purpose",
+            "run_in_background": True, "isolation": "worktree"}
+    if model:
+        call["model"] = model
+    return call
 
 
 def prompt(b: dict, *, repo: str, branch: str) -> str:
@@ -259,7 +286,7 @@ def prompt(b: dict, *, repo: str, branch: str) -> str:
         lines.append(f"{n}. {t['title']}" + (f": {t['detail']}" if t.get("detail") else ""))
     done = [t["done"] for t in b["tasks"] if t.get("done")]
     lines += ["", "# 完成条件", "。".join(done) if done else "変えた物のテストと検査が通り、親のブランチに push されている。",
-              "", "# 触ってよい場所"] + [f"- {p}" for p in b["allow"]]
+              "", "# 触ってよい場所"] + ([f"- {p}" for p in b["allow"]] or ["- 決まっていない（下の触らない場所には触らない）"])
     lines += ["", "# 触らない場所（親とほかの子が持つ）"] + ([f"- {p}" for p in b["deny"]] or ["- 無し"])
     lines += ["足したい記録（教訓、README の行、週報の行）と、触らない場所の直しは、最後の報告に書いてください。親が書きます。",
               "", "# ブランチと push（大事）"] + [f"- {r.format(branch=branch)}" for r in RULES_PUSH]
@@ -275,14 +302,18 @@ def missing_rules(text: str) -> list:
 
 def plan_markdown(p: dict) -> str:
     if not p["split"]:
-        out = [f"❕ 並列: 分けない（{p['reason']}）"]
+        out = [f"🔵 並列: 分けない（{p['reason']}）"]
     else:
         out = [f"# 並列の計画（{p['repo']}。束 {len(p['bundles'])} 本。親のブランチ {p['branch']}）", "",
                "| 題 | 難易度 | create_session の model | Agent の model | 手数 | 触ってよい場所 |", "|---|---|---|---|---|---|"]
         for b in p["bundles"]:
             out.append(f"| {b['title']} | {b['difficulty']} | {b['model'] or '親と同じ'} | {b['agent_model'] or '省く（親と同じ）'} | {b['steps']} | {'、'.join(b['allow'])} |")
-        out += ["", "立て方: 束ごとに create_session（title、source_url、source_revision、outcome_branch、model、permission_mode、tags、prompt は JSON の create_session の欄）を呼び、"
-                "`fanout.py record` で覚え、3〜5 分後に 1 回 get_session で見て `fanout.py status` に渡す。effort は渡さない（欄を使うのはユーザーが言ったときだけ）。"]
+        if p.get("agents"):
+            out += ["", "立て方: 束ごとに Agent を呼ぶ（description、prompt、subagent_type、run_in_background: true、isolation: worktree、model は JSON の agent の欄）。"
+                    "セッションは作らない。終わりの通知が来たら、親のブランチを fetch して差分を読み、検査を通して取り込む。"]
+        else:
+            out += ["", "立て方: 束ごとに create_session（title、source_url、source_revision、outcome_branch、model、permission_mode、tags、prompt は JSON の create_session の欄）を呼び、"
+                    "`fanout.py record` で覚え、3〜5 分後に 1 回 get_session で見て `fanout.py status` に渡す。effort は渡さない（欄を使うのはユーザーが言ったときだけ）。"]
         for b in p["bundles"]:
             out += ["", f"## {b['title']}", f"tags: {', '.join(b['tags'])}", "", "```", b["prompt"], "```"]
     if p["parent_tasks"]:
@@ -455,6 +486,7 @@ def main(argv=None) -> int:
     p.add_argument("--max", type=int, default=DEFAULT_MAX)
     p.add_argument("--min-steps", type=int, default=DEFAULT_MIN_STEPS)
     p.add_argument("--keep", default="")
+    p.add_argument("--agents", action="store_true", help="子のセッションではなく Agent ツールのエージェントに分ける形で出す")
     p.add_argument("--json")
     p.add_argument("--md")
     r = sub.add_parser("record")
@@ -484,7 +516,7 @@ def main(argv=None) -> int:
             return 1
         res = plan(tasks, load_models(), repo=a.repo or guess_repo(), branch=a.branch or git("branch", "--show-current") or "<親のブランチ>",
                    parent_model=a.parent_model, permission_mode=a.permission_mode, max_bundles=a.max, min_steps=a.min_steps,
-                   keep=[k for k in re.split(r"[,、]", a.keep) if k.strip()])
+                   keep=[k for k in re.split(r"[,、]", a.keep) if k.strip()], agents=a.agents)
         bad = [b["title"] for b in res["bundles"] if missing_rules(b["prompt"])]
         if bad:
             print(f"プロンプトに決まりが欠けている: {bad}", file=sys.stderr)

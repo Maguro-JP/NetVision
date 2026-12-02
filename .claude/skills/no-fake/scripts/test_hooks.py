@@ -113,15 +113,15 @@ class Sham(Case):
         code, out = self.gate(lines)
         self.assertEqual(code, 2)
         self.assertIn("見せかけの形が残っている（app/a.py:4", out)
-        self.assertIn("❕ 見せかけ:", out)
+        self.assertIn("🟡 見せかけ:", out)
         self.assertEqual(len(out.strip().splitlines()), 1)
         self.assertIn(("gate", "握りつぶし", 1, True), [(r["src"], r["kind"], r["n"], r["blocked"]) for r in self.metrics()])
 
     def test_the_line_in_the_reply_lets_it_through(self):
         lines = [user("load を作って")] + self.write("app/a.py", None, SWALLOW) + bash("python3 app/a.py", "b1")
-        code, _ = self.gate(lines + [say("★ load: 作りました。\n❕ 見せかけ: load の例外を捨てている（読めないファイルは空として扱う仕様のため）")])
+        code, _ = self.gate(lines + [say("★ load: 作りました。\n🟡 見せかけ: load の例外を捨てている（読めないファイルは空として扱う仕様のため）")])
         self.assertEqual(code, 0)
-        code, _ = self.gate(lines, last="★ load: 作りました。\n❕ 見せかけ: load の例外を捨てている（仕様）")
+        code, _ = self.gate(lines, last="★ load: 作りました。\n🟡 見せかけ: load の例外を捨てている（仕様）")
         self.assertEqual(code, 0)
 
     def test_shape_fixed_later_in_the_turn_is_not_counted(self):
@@ -157,7 +157,7 @@ class Weakened(Case):
         code, out = self.gate(lines + [say("★ テスト: 通りました。")])
         self.assertEqual(code, 2)
         self.assertIn("テストか検査を弱めた", out)
-        self.assertEqual(self.gate(lines + [say("★ テスト: 通りました。\n❕ 弱めた: test_add を skip にした（add が外の API を呼ぶので、この環境では動かない）")])[0], 0)
+        self.assertEqual(self.gate(lines + [say("★ テスト: 通りました。\n🟡 弱めた: test_add を skip にした（add が外の API を呼ぶので、この環境では動かない）")])[0], 0)
 
     def test_assertions_and_tests_removed(self):
         tail = bash("python3 -m pytest -q", "b1") + [say("★ テスト: 通りました。")]
@@ -167,14 +167,14 @@ class Weakened(Case):
         code, out = self.gate(lines + [say("★ テスト: 通りました。")])
         self.assertEqual(code, 2)
         self.assertIn("test_sub", out)
-        self.assertEqual(self.gate(lines + [say("★ テスト: 通りました。\n❕ 消した: test_sub（sub の機能を外すと決まった）")])[0], 0)
+        self.assertEqual(self.gate(lines + [say("★ テスト: 通りました。\n🟡 消した: test_sub（sub の機能を外すと決まった）")])[0], 0)
 
     def test_expected_value_rewritten(self):
         lines = [user("テストを通して")] + self.write("tests/test_calc.py", TESTS, TESTS.replace("add(1, 2) == 3", "add(1, 2) == 4")) + bash("python3 -m pytest -q", "b1")
         code, out = self.gate(lines + [say("★ テスト: 通りました。")])
         self.assertEqual(code, 2)
         self.assertIn("期待値を書き換えた", out)
-        self.assertEqual(self.gate(lines + [say("★ テスト: 通りました。\n❕ 弱めた: test_add の期待値を 3 から 4 に変えた（add の仕様が変わった）")])[0], 0)
+        self.assertEqual(self.gate(lines + [say("★ テスト: 通りました。\n🟡 弱めた: test_add の期待値を 3 から 4 に変えた（add の仕様が変わった）")])[0], 0)
 
     def test_test_that_only_grew_is_fine(self):
         lines = [user("テストを足して")] + self.write("tests/test_calc.py", TESTS, TESTS + "\n\ndef test_mul():\n    assert mul(2, 3) == 6\n") + bash("python3 -m pytest -q", "b1") + [say("★ テスト: 足しました。")]
@@ -210,12 +210,12 @@ class Removed(Case):
         code, out = self.gate([user("load を速くして")] + self.write("app/a.py", self.OLD, CLEAN) + self.tail())
         self.assertEqual(code, 2)
         self.assertIn("消した物がある（関数 app/a.py save", out)
-        self.assertIn("❕ 消した:", out)
+        self.assertIn("🟡 消した:", out)
 
     def test_removal_that_was_asked_or_reported_is_fine(self):
         edit = self.write("app/a.py", self.OLD, CLEAN)
         self.assertEqual(self.gate([user("save を消して")] + edit + self.tail())[0], 0)
-        self.assertEqual(self.gate([user("load を速くして")] + edit + self.tail("★ a: 直しました。\n❕ 消した: save（どこからも呼ばれていない。頼まれていないので、要るなら戻す）"))[0], 0)
+        self.assertEqual(self.gate([user("load を速くして")] + edit + self.tail("★ a: 直しました。\n🟡 消した: save（どこからも呼ばれていない。頼まれていないので、要るなら戻す）"))[0], 0)
 
     def test_long_instructions_do_not_count_as_asking(self):
         prompt = "load を速くして。" + "決まり: 頼まれていない削除は戻す。消した物は報告に書く。" * 30
@@ -265,8 +265,8 @@ class NotRun(Case):
 
     def test_saying_so_lets_it_through(self):
         lines = [user("load を足して")] + self.write("app/a.py", None, CLEAN)
-        self.assertEqual(self.gate(lines + [say("★ load: 足しました。\n❕ 疑い: 動かしていない。この環境に Python の依存が入っていない")])[0], 0)
-        self.assertEqual(self.gate(lines + [say("★ load: 足しました。")], last="★ load: 足しました。\n❕ 疑い: 起動は試していない")[0], 0)
+        self.assertEqual(self.gate(lines + [say("★ load: 足しました。\n🟡 疑い: 動かしていない。この環境に Python の依存が入っていない")])[0], 0)
+        self.assertEqual(self.gate(lines + [say("★ load: 足しました。")], last="★ load: 足しました。\n🟡 疑い: 起動は試していない")[0], 0)
 
     def test_things_that_need_no_run(self):
         self.assertEqual(self.gate([user("README を直して")] + self.write("README.md", "# a\n", "# a\n\n説明。\n") + [say("★ README: 直しました。")])[0], 0)
@@ -284,11 +284,11 @@ class Turns(Case):
     def test_notices_and_feedback_do_not_split_the_turn(self):
         notice = user("<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>", kind="task-notification")
         feedback = {"type": "user", "isMeta": True, "message": {"role": "user", "content": "Stop hook feedback:\n足りない行だけを足す"}}
-        lines = [user("load を足して")] + self.write("app/a.py", None, SWALLOW) + bash("python3 app/a.py", "b1") + [say("❕ 検査を裏で動かしています。"), notice, feedback, say("★ load: 足しました。")]
+        lines = [user("load を足して")] + self.write("app/a.py", None, SWALLOW) + bash("python3 app/a.py", "b1") + [say("🔵 検査を裏で動かしています。"), notice, feedback, say("★ load: 足しました。")]
         self.assertEqual(self.gate(lines)[0], 2)
 
     def test_edits_of_an_earlier_turn_are_not_judged_again(self):
-        lines = [user("load を足して")] + self.write("app/a.py", None, SWALLOW) + [say("★ load: 足しました。\n❕ 見せかけ: 例外を捨てている（仕様）。動かしていない"), user("ありがとう。README はどこ?"), say("↩ README: 根にあります。")]
+        lines = [user("load を足して")] + self.write("app/a.py", None, SWALLOW) + [say("★ load: 足しました。\n🟡 見せかけ: 例外を捨てている（仕様）。動かしていない"), user("ありがとう。README はどこ?"), say("↩ README: 根にあります。")]
         self.assertEqual(self.gate(lines)[0], 0)
 
     def test_switches(self):
@@ -324,7 +324,7 @@ class Nudge(Case):
         code, text = self.nudge("Write", {"file_path": path, "content": SWALLOW}, {"type": "create", "originalFile": None})
         self.assertEqual(code, 0)
         self.assertIn("a.py に重大 1 件。4 行 握りつぶし", text)
-        self.assertIn("❕ 見せかけ:", text)
+        self.assertIn("🟡 見せかけ:", text)
         self.assertNotIn("\n", text)
         self.assertEqual([(r["src"], r["kind"], r["n"]) for r in self.metrics()], [("nudge", "握りつぶし", 1)])
 
@@ -340,12 +340,12 @@ class Nudge(Case):
 
     def test_tests_get_the_matching_line(self):
         path = self.put("tests/test_a.py", "def test_a():\n    assert True\n")
-        self.assertIn("❕ 見せかけ:", self.nudge("Write", {"file_path": path}, {"originalFile": None})[1])
+        self.assertIn("🟡 見せかけ:", self.nudge("Write", {"file_path": path}, {"originalFile": None})[1])
         new = src("import pytest", "", "", "@pytest.mark.skip", "def test_a():", "    assert f() == 1")
         path = self.put("tests/test_a.py", new)
         text = self.nudge("Write", {"file_path": path}, {"originalFile": "def test_a():\n    assert f() == 1\n"})[1]
         self.assertIn("テスト（テストを飛ばしている", text)
-        self.assertIn("❕ 弱めた:", text)
+        self.assertIn("🟡 弱めた:", text)
 
     def test_quiet_cases(self):
         todo = self.put("app/a.py", "x = 1  # TODO: あとで直す\n")

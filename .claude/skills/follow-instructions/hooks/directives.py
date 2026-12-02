@@ -103,7 +103,7 @@ def main() -> int:
     if correction:
         lines.append(
             "訂正を受けた。1文で認める。言われた通りに直し、自分の案を混ぜない。理由と言い訳を書かない。"
-            "直したものを ↩ で出す。代案は直したあとに ❔ で1行だけ（follow-instructions）。"
+            "直したものを ↩ で出す。代案は直したあとに ❓ で1行だけ（follow-instructions）。"
         )
         k = sum(1 for e in st["entries"] if e.get("c"))
         if k >= 2:

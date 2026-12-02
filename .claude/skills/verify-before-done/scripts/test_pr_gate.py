@@ -48,7 +48,7 @@ class PrGate(unittest.TestCase):
                            capture_output=True, text=True, env=env)
         return r.returncode, r.stderr
 
-    ASKED = [user("直して"), assistant("❔ 確認: Ciel の claude/x（abc1234）を PR にしてマージします。検査: precheck 通った 5/5。進めてよいですか。")]
+    ASKED = [user("直して"), assistant("❓ 確認: Ciel の claude/x（abc1234）を PR にしてマージします。検査: precheck 通った 5/5。進めてよいですか。")]
     CREATE = ("mcp__github__create_pull_request", {"owner": "o", "repo": "Ciel", "head": "claude/x", "base": "main"})
     MERGE = ("mcp__github__merge_pull_request", {"owner": "o", "repo": "Ciel", "pullNumber": 12})
 
@@ -69,7 +69,7 @@ class PrGate(unittest.TestCase):
         self.assertIn("確認が無い", err)
 
     def test_old_question_does_not_count(self):
-        # ❔ に答えたあとに別の話が来たら、その返事は使わない
+        # ❓ に答えたあとに別の話が来たら、その返事は使わない
         self.stamp()
         rows = self.ASKED + [user("はい"), assistant("★ 出しました。"), user("別の話をして")]
         self.assertEqual(self.run_hook(rows, *self.CREATE)[0], 2)
@@ -96,12 +96,12 @@ class PrGate(unittest.TestCase):
         self.assertIn("古い", self.run_hook(self.ASKED + [user("はい")], *self.CREATE)[1])
 
     def test_merge_needs_reply_only(self):
-        rows = [user("直して"), assistant("❔ 確認: Ciel の PR #12 をマージします。進めてよいですか。")]
+        rows = [user("直して"), assistant("❓ 確認: Ciel の PR #12 をマージします。進めてよいですか。")]
         self.assertEqual(self.run_hook(rows, *self.MERGE)[0], 2)
         self.assertEqual(self.run_hook(rows + [user("進めて")], *self.MERGE)[0], 0)
 
     def test_question_for_other_pr_does_not_count(self):
-        rows = [user("直して"), assistant("❔ 確認: Ciel の PR #99 をマージします。"), user("はい")]
+        rows = [user("直して"), assistant("❓ 確認: Ciel の PR #99 をマージします。"), user("はい")]
         self.assertEqual(self.run_hook(rows, *self.MERGE)[0], 2)
 
     def test_waiver_passes(self):
@@ -128,7 +128,7 @@ class PrGate(unittest.TestCase):
         self.assertEqual(self.run_hook([user("x")], "Bash", {"command": "gh release create v1.0.0 --notes x"})[0], 2)
         self.assertEqual(self.run_hook([user("x")], "Bash", {"command": "git tag v1.0.0 && git push origin --tags"})[0], 2)
         self.assertEqual(self.run_hook([user("x")], "Bash", {"command": "git tag -l"})[0], 0)
-        rows = [user("直して"), assistant("❔ 確認: Ciel の v1.0.0 を Release にして出します。"), user("はい")]
+        rows = [user("直して"), assistant("❓ 確認: Ciel の v1.0.0 を Release にして出します。"), user("はい")]
         self.assertEqual(self.run_hook(rows, "Bash", {"command": "gh release create v1.0.0 --notes x"})[0], 0)
 
     def test_off_switch(self):
@@ -148,7 +148,7 @@ class PrGate(unittest.TestCase):
         self.assertTrue(st["ok"])
         self.assertEqual(st["sha"], g("rev-parse", "HEAD").stdout.strip())
         # 記録があれば、その HEAD の main への push は確認のあとに通る
-        rows = [user("直して"), assistant("❔ 確認: Demo の main に push します。"), user("はい")]
+        rows = [user("直して"), assistant("❓ 確認: Demo の main に push します。"), user("はい")]
         self.assertEqual(self.run_hook(rows, "Bash", {"command": "git push origin main"}, cwd=str(repo))[0], 0)
         # セッションの URL が入ったコミットメッセージは落ちる
         g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "b\n\nClaude-Session: https://claude.ai/code/" + "session_01" + "A" * 24)  # 検査に当たらないように分けて書く

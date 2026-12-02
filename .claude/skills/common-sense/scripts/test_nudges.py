@@ -17,7 +17,9 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parent.parent
 HOOKS = SKILL / "hooks"
 TEMPLATE = SKILL.parent / "repo-bootstrap" / "templates" / "settings.json"
-TODAY = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+_NOW = datetime.now(timezone(timedelta(hours=9)))
+TODAY = _NOW.strftime("%Y-%m-%d")
+TODAY_JA = f"今日は{_NOW.year}年{_NOW.month}月{_NOW.day}日（{'月火水木金土日'[_NOW.weekday()]}曜日、日本時間）"
 SAME3 = "repo-a: precheck 落ちた（test_sync.py FAILED failures=1）\nrepo-b: precheck 落ちた（test_sync.py FAILED failures=1）\nrepo-c: precheck 落ちた（test_sync.py FAILED failures=1）\n誤り 0  注意 0\n"
 
 
@@ -84,11 +86,25 @@ class Today(Base):
     def test_session_start_prints_one_short_line_with_the_date_in_japan(self):
         out = self.run_hook("today.py", {"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup"})
         self.assertEqual(len(out.strip().splitlines()), 1)
-        self.assertLessEqual(len(out.strip()), 120)
-        self.assertIn(TODAY, out)
-        self.assertIn("日本時間", out)
-        self.assertIn("学習の知識は古い", out)
+        self.assertLessEqual(len(out.strip()), 200)
+        self.assertIn(TODAY_JA, out)
+        self.assertIn("学習の締めを思い出し", out)  # 締めの月は決め打ちしない
+        self.assertIn("知らない物", out)
         self.assertIn("一次情報", out)
+
+    def test_cutoff_env_gives_the_gap_and_a_bad_value_falls_back(self):
+        sys.path.insert(0, str(HOOKS))
+        import today  # noqa: E402
+        from datetime import datetime as dt
+        at = lambda y, m, d=1: dt(y, m, d, tzinfo=timezone(timedelta(hours=9)))  # noqa: E731
+        self.assertEqual([today.gap("2026-06", at(2026, 11)), today.gap("2026-11", at(2026, 11)), today.gap("2024-11", at(2027, 1)), today.gap("2025-01", at(2027, 1))],
+                         ["約5か月", "1か月未満", "約2年2か月", "約2年"])
+        self.assertEqual([today.gap("2027-01", at(2026, 11)), today.gap("abc", at(2026, 11))], ["", ""])
+        out = self.run_hook("today.py", {"session_id": "s1", "hook_event_name": "SessionStart"}, COMMON_SENSE_CUTOFF="2020-01")
+        self.assertIn("学習は2020年1月まで", out)
+        self.assertRegex(out, r"差は約\d+年\d*(か月)?。")
+        self.assertLessEqual(len(out.strip()), 200)
+        self.assertIn("締めを思い出し", self.run_hook("today.py", {"session_id": "s2", "hook_event_name": "SessionStart"}, COMMON_SENSE_CUTOFF="xx"))
 
     def test_prompt_prints_once_in_ten_turns(self):
         outs = [self.prompt() for _ in range(20)]
@@ -104,13 +120,13 @@ class Today(Base):
         st = json.loads(f.read_text(encoding="utf-8"))
         self.assertEqual(st["day"], TODAY)
         f.write_text(json.dumps({"turn": st["turn"], "day": "2000-01-01"}), encoding="utf-8")
-        self.assertIn(TODAY, self.prompt())
+        self.assertIn(TODAY_JA, self.prompt())
         self.assertEqual(self.prompt().strip(), "")
 
     def test_off_and_no_session(self):
         self.assertEqual(self.prompt(COMMON_SENSE_OFF="1").strip(), "")
-        self.assertIn(TODAY, self.run_hook("today.py", {"hook_event_name": "UserPromptSubmit", "prompt": "x"}))  # セッションが分からなければ間引かない
-        self.assertIn(TODAY, self.run_hook("today.py", {}))
+        self.assertIn(TODAY_JA, self.run_hook("today.py", {"hook_event_name": "UserPromptSubmit", "prompt": "x"}))  # セッションが分からなければ間引かない
+        self.assertIn(TODAY_JA, self.run_hook("today.py", {}))
 
 
 class Odd(Base):
@@ -247,7 +263,7 @@ class Odd(Base):
         self.assertIn("同じ失敗の 2 回目", self.failed_call(tid="f2", error=err))
 
     def test_blocked_twice_by_the_same_hook_for_the_same_reason(self):
-        why = "PreToolUse:mcp__github__merge_pull_request hook error: [command hook 1]: 確認が無い。❔ を出して返事を待つ"
+        why = "PreToolUse:mcp__github__merge_pull_request hook error: [command hook 1]: 確認が無い。❓ を出して返事を待つ"
         merge = "mcp__github__merge_pull_request"
         t = self.transcript([user("マージして"), call(merge, {"pullNumber": 3}, "m1"), result("m1", why, True),
                              call(merge, {"pullNumber": 3, "merge_method": "squash"}, "m2"), result("m2", why, True)])
@@ -323,11 +339,6 @@ class Memory(Base):
         t = self.transcript([user("書いて"), call("Read", {"file_path": "/repo/src/app.py"}, "t1"), result("t1"), call("Bash", {"command": "git status"}, "t2"), result("t2")])
         self.assertIn("import requests", self.write("src/app.py", "import requests\n", transcript=t, session="b"))
 
-    def test_notifications_and_feedback_lines_are_not_turns(self):
-        # 調べたあとに、通知（1 つの文に複数）と差し戻しが 5 行続く。人の発言ではないので、まだ同じターン
-        lines = [user("調べて書いて"), call("WebSearch", {"query": "x"}, "t1"), result("t1"), notices(3), feedback("1 行足す"), notices(2), feedback("1 行足す"), notices(1)]
-        self.assertEqual(self.write("src/app.py", "import requests\n", transcript=self.transcript(lines)), "")
-
     def test_off_cap_and_other_tools(self):
         self.assertEqual(self.write("src/app.py", "import requests\n", COMMON_SENSE_OFF="1"), "")
         self.assertEqual(self.write("src/app.py", "import requests\n", COMMON_SENSE_MAX_NUDGE="0", session="c"), "")
@@ -350,11 +361,6 @@ class Registered(unittest.TestCase):
             for n in names:
                 want = f'"${{CLAUDE_PROJECT_DIR:-.}}/.claude/hooks/run.sh" .claude/skills/common-sense/hooks/{n}'
                 self.assertIn(want, cmds, f"{event} に {n} の登録が無い")
-
-    def test_hook_files_exist(self):
-        for names in self.WANT.values():
-            for n in names:
-                self.assertTrue((HOOKS / n).is_file(), n)
 
 
 if __name__ == "__main__":

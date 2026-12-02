@@ -33,8 +33,8 @@ def off() -> bool:
     return os.environ.get("COMMON_SENSE_OFF") == "1"
 
 
-def today() -> str:
-    return datetime.now(JST).strftime("%Y-%m-%d")
+def now() -> datetime:
+    return datetime.now(JST)
 
 
 def read_event() -> dict:

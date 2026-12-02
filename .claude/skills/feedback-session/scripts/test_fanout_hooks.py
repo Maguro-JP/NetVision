@@ -128,7 +128,7 @@ class Gate(unittest.TestCase):
         code, _, err = self.gate(transcript(self.t, THREE, 41))
         self.assertEqual(code, 2)
         self.assertIn("指示が 3 個", err)
-        self.assertIn("❕ 並列: 分けない", err)
+        self.assertIn("🔵 並列: 分けない", err)
         self.assertEqual(err.count("\n"), 1)  # 差し戻しの文は 1 行
 
     def test_passes(self):
@@ -136,7 +136,7 @@ class Gate(unittest.TestCase):
         self.assertEqual(self.gate(transcript(self.t, TWO, 60))[0], 0)  # 指示が 2 個
         self.assertEqual(self.gate(transcript(self.t, THREE, 60, tool="Agent"))[0], 0)
         self.assertEqual(self.gate(transcript(self.t, THREE, 60, tool="mcp__claude-code-remote__create_session"))[0], 0)
-        self.assertEqual(self.gate(transcript(self.t, THREE, 60, text="★ 済み\n❕ 並列: 分けない（場所が重なる）"))[0], 0)
+        self.assertEqual(self.gate(transcript(self.t, THREE, 60, text="★ 済み\n🔵 並列: 分けない（場所が重なる）"))[0], 0)
         self.assertEqual(self.gate(transcript(self.t, CHILD, 60))[0], 0)  # 子のセッションは見ない
         self.assertEqual(self.gate(dict(transcript(self.t, THREE, 60), stop_hook_active=True))[0], 0)
         self.assertEqual(self.gate(transcript(self.t, THREE, 60), FANOUT_OFF="1")[0], 0)
@@ -154,7 +154,7 @@ class Gate(unittest.TestCase):
         payload = transcript(self.t, THREE, 41)
         with open(self.t, "a", encoding="utf-8") as f:
             f.write(json.dumps({"type": "user", "message": {"content": "Stop hook feedback: 疑いの行が無い"}}, ensure_ascii=False) + "\n")
-            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "❕ 疑い: 無し"}]}}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "🟡 疑い: 無し"}]}}, ensure_ascii=False) + "\n")
         self.assertEqual(self.gate(payload)[0], 2)
 
 
