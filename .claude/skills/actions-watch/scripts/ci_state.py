@@ -51,6 +51,57 @@ def gh_api_pr(cmd: str):
     return None
 
 
+# Actions の無いリポジトリの根拠は、書いた文ではなく、記録の中のツールの結果（head の commit の check-runs）で見る。
+# 文の行は、同じ返答の中でマージの前に書いていなければ記録に無く、フックの差し戻しの文にも同じ語が入るので、それだけでは決められない
+CHECK_RUNS = re.compile(r"repos/([\w.-]+)/([\w.-]+)/commits/([0-9a-f]{7,40})/check-runs(?![\w/])")
+JQ = re.compile(r"(?:^|\s)(?:--jq|-q)[\s=]+(\S+)")
+TEMPLATE = re.compile(r"(?:^|\s)(?:--template|-t|--include|-i)(?=\s|=|$)")
+SHA_FIELD = re.compile(r"(?:^|\s)(?:-f|-F|--field|--raw-field)[\s=]+sha=([0-9a-f]{7,40})(?![\w$])")
+HEX = re.compile(r"[0-9a-f]{7,40}")
+CLEAR = {"success", "skipped"}  # これ以外の結論と、終わっていない check は、Actions が動いている・落ちた形として数える
+
+
+def _gh_api_segments(cmd: str):
+    """gh api の呼び出しごとに (方法, 引用を戻した本文, --jq の値か None, 出力を読めない形か)。引用の中の gh api は文章なので見ない。"""
+    saved = []
+
+    def keep(m):
+        saved.append(m.group(0)[1:-1])
+        return f"\x00{len(saved) - 1}\x00"
+
+    def back(s: str) -> str:
+        return re.sub(r"\x00(\d+)\x00", lambda x: saved[int(x.group(1))], s)
+
+    for seg in GH_API.finditer(QUOTED.sub(keep, cmd)):
+        part = seg.group(0)
+        m = METHOD.search(part)
+        method = m.group(1).upper() if m else ("POST" if FIELDS.search(part) else "GET")
+        j = JQ.search(part)
+        yield method, back(part), back(j.group(1)).strip() if j else None, bool(TEMPLATE.search(part))
+
+
+def gh_api_reads(cmd: str):
+    """gh api の GET のうち、マージの根拠になる読み取り。("check_runs", owner, repo, sha, jq) か ("pull", owner, repo, 番号, jq) の列。"""
+    out = []
+    for method, part, jq, unreadable in _gh_api_segments(cmd):
+        if method != "GET" or unreadable:
+            continue
+        if c := CHECK_RUNS.search(part):
+            out.append(("check_runs", c.group(1), c.group(2), c.group(3), jq))
+        elif (p := API_PULLS.search(part)) and p.group(3) and not p.group(4):
+            out.append(("pull", p.group(1), p.group(2), p.group(3), jq))
+    return out
+
+
+def merge_sha(cmd: str) -> str:
+    """gh api のマージに付けた sha（-f sha=<sha>）。GitHub は head がこの sha と違えばマージを断るので、head の sha として使える。"""
+    for method, part, _, _ in _gh_api_segments(cmd):
+        p = API_PULLS.search(part)
+        if method == "PUT" and p and p.group(4) and (s := SHA_FIELD.search(part)):
+            return s.group(1)
+    return ""
+
+
 def text_of(content) -> str:
     if isinstance(content, str):
         return content
@@ -89,9 +140,10 @@ def read(path: str) -> dict:
     出来事は、PR を作る・push する呼び出し（その後の Actions は古い）と、人の発言の位置（このターンの判定に使う）。
     止められた呼び出し（結果がエラー、フックの差し戻し）は、PR も push も起きていないので出来事に入れない。
     結果がまだ無い呼び出しは、起きたものとして残す。結果が出たかどうかは、出来事の done に入れる。
+    texts は自分の返答の文（ツールの結果と考えた中身は入れない）、reads は gh api で読んだ check-runs と PR の head とその結果。
     """
-    events, acts, users = [], [], []
-    failed_ids, result_ids = set(), set()
+    events, acts, users, texts, reads = [], [], [], [], []
+    failed_ids, result_ids, outputs = set(), set(), {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for i, line in enumerate(f):
             if "head_sha" in line:
@@ -106,10 +158,16 @@ def read(path: str) -> dict:
                 if e.get("type") != "assistant":
                     continue
                 for x in e.get("message", {}).get("content", []) or []:
+                    if isinstance(x, dict) and x.get("type") == "text":
+                        texts.append({"line": i, "text": str(x.get("text", ""))})
                     if isinstance(x, dict) and x.get("type") == "tool_use":
                         name = str(x.get("name", ""))
                         inp = x.get("input") or {}
                         cmd = str(inp.get("command", ""))
+                        if name == "Bash" and ("check-runs" in cmd or "pulls/" in cmd):
+                            for kind, owner, repo, ref, jq in gh_api_reads(cmd):
+                                reads.append({"id": x.get("id"), "line": i, "kind": kind, "repo": f"{owner}/{repo}", "ref": ref, "jq": jq})
+                                outputs[x.get("id")] = None
                         api = gh_api_pr(cmd) if name == "Bash" else None
                         if api:
                             # gh api の作成とマージは、MCP の同じ呼び出しと同じ名前で残す（購読の見落としと、判定中のマージを数える所が同じに働く）
@@ -128,20 +186,20 @@ def read(path: str) -> dict:
                 if is_result:
                     failed_ids.update(x.get("tool_use_id") for x in c if isinstance(x, dict) and x.get("type") == "tool_result" and failed_result(x))
                     result_ids.update(x.get("tool_use_id") for x in c if isinstance(x, dict) and x.get("type") == "tool_result")
+                    for x in c:
+                        if isinstance(x, dict) and x.get("type") == "tool_result" and x.get("tool_use_id") in outputs:
+                            outputs[x.get("tool_use_id")] = text_of([x])
                 users.append({"line": i, "result": is_result, "text": text_of(c)[:4000]})
     acts = [dict(a, done=bool(a["id"] and a["id"] in result_ids)) for a in acts if not (a["id"] and a["id"] in failed_ids)]
-    return {"events": events, "acts": acts, "users": users}
+    # 結果の無い読み取り（判定と同じ返答に並べた物）と、失敗した読み取りは根拠にしない
+    reads = [dict(r, text=outputs.get(r["id"])) for r in reads if r["id"] and outputs.get(r["id"]) is not None and r["id"] not in failed_ids]
+    return {"events": events, "acts": acts, "users": users, "texts": texts, "reads": reads}
 
 
-def latest(state: dict, pr_number: int, repo: str = "") -> dict:
-    """その PR の最後の通知と、その後に push や作成があったか。無ければ空。"""
-    evs = [e for e in state["events"] if e["pr"].endswith(f"#{pr_number}") and (not repo or e["pr"].lower().startswith(repo.lower()))]
-    if not evs:
-        return {}
-    last = evs[-1]
-
+def pushed_after(state: dict, line: int, pr_number: int) -> bool:
+    """その行より後ろに、その PR への push か作成があるか。どの PR か分からない Bash の push も数える。"""
     def after(a: dict) -> bool:
-        if a["line"] <= last["line"]:
+        if a["line"] <= line:
             return False
         same = a["pr"].endswith(f"#{pr_number}")
         if same and "merge_pull_request" in a["tool"] and not a.get("done"):
@@ -150,7 +208,93 @@ def latest(state: dict, pr_number: int, repo: str = "") -> dict:
             return False
         return same or a["tool"] == "Bash"
 
-    return {**last, "stale": any(after(a) for a in state["acts"])}
+    return any(after(a) for a in state["acts"])
+
+
+def latest(state: dict, pr_number: int, repo: str = "") -> dict:
+    """その PR の最後の通知と、その後に push や作成があったか。無ければ空。"""
+    evs = [e for e in state["events"] if e["pr"].endswith(f"#{pr_number}") and (not repo or e["pr"].lower().startswith(repo.lower()))]
+    if not evs:
+        return {}
+    last = evs[-1]
+    return {**last, "stale": pushed_after(state, last["line"], pr_number)}
+
+
+NO_ACTIONS_MARKS = "❔❓?🔵✅❕"
+
+
+def says_no_actions(state: dict, pr_number: int) -> bool:
+    """自分の返答の文に、印のあとに PR の番号と「Actions は無い」を書いた行があるか。
+    ツールの結果は数えない。フックの差し戻しの文にも番号とこの語が入り、それを読むと、止めたマージが 2 回目に必ず通る。"""
+    pat = re.compile(rf"[{NO_ACTIONS_MARKS}][^\n]*#{int(pr_number)}\b[^\n]*Actions\s*(は|が)\s*(無い|ない)")
+    return any(pat.search(t["text"]) for t in state.get("texts", []))
+
+
+def _same_sha(a: str, b: str) -> bool:
+    return bool(a) and bool(b) and min(len(a), len(b)) >= 7 and (a.startswith(b) or b.startswith(a))
+
+
+# Bash の結果の終わりに、ツールが足す 1 行。これだけを外し、ほかの出力が混ざった結果は読まない（前に echo 0 があっても 0 件と読まない）
+CWD_RESET = re.compile(r"\s*Shell cwd was reset to [^\n]*\s*$")
+
+
+def _output(text: str) -> str:
+    return CWD_RESET.sub("", text or "").strip()
+
+
+def _whole_json(text: str):
+    try:
+        return json.loads(_output(text))
+    except ValueError:
+        return None
+
+
+def runs_clear(text: str, jq) -> bool:
+    """check-runs の出力が、動いている・落ちた check の無い形か。--jq の形は .total_count の 0 だけを読む。読めない形は False。"""
+    obj = _whole_json(text)
+    if jq is None:
+        if not isinstance(obj, dict) or not isinstance(obj.get("check_runs"), list):
+            return False
+        rs = obj["check_runs"]
+        # total_count が一覧より多いときは、次のページに見ていない check がある
+        return obj.get("total_count") == len(rs) and all(isinstance(r, dict) and r.get("status") == "completed" and r.get("conclusion") in CLEAR for r in rs)
+    return jq.strip("'\"") == ".total_count" and obj == 0 and not isinstance(obj, bool)
+
+
+def pull_head(read: dict) -> str:
+    """gh api repos/<o>/<r>/pulls/<n> の出力から、その PR の head の sha。--jq は .head.sha だけを読む。"""
+    text = _output(read.get("text") or "")
+    if read["jq"] is None:
+        obj = _whole_json(text)
+        head = obj.get("head") if isinstance(obj, dict) and str(obj.get("number")) == read["ref"] else None
+        sha = head.get("sha") if isinstance(head, dict) else ""
+        return sha if isinstance(sha, str) and HEX.fullmatch(sha) else ""
+    return text if read["jq"].strip("'\"") == ".head.sha" and HEX.fullmatch(text) else ""
+
+
+def checks_clear(state: dict, pr_number: int, repo: str, sha: str = "") -> bool:
+    """その PR の head の check-runs を記録の中で読み、動いている・落ちた check が無かったか（Actions の無いリポジトリの根拠）。
+
+    head は、マージの呼び出しに付けた sha（GitHub が head と違えば断る）か、記録の中で読んだ PR の head。
+    PR の head から取ったときは、読んだあとに push していれば古い。読んだあとにその PR の通知が来ていれば、通知で決める。
+    """
+    key = repo.lower()
+    since = None
+    if not sha:
+        heads = [(r, pull_head(r)) for r in state.get("reads", []) if r["kind"] == "pull" and r["repo"].lower() == key and r["ref"] == str(pr_number)]
+        heads = [(r, h) for r, h in heads if h]
+        if not heads:
+            return False
+        since, sha = heads[-1][0]["line"], heads[-1][1]
+    runs = [r for r in state.get("reads", []) if r["kind"] == "check_runs" and r["repo"].lower() == key and _same_sha(r["ref"], sha)]
+    if not runs:
+        return False
+    last = runs[-1]
+    if any(e["line"] > last["line"] and e["pr"].lower() == f"{key}#{pr_number}" for e in state["events"]):
+        return False
+    if since is not None and pushed_after(state, min(since, last["line"]), pr_number):
+        return False
+    return runs_clear(last["text"], last["jq"])
 
 
 NOT_HUMAN = re.compile(r"^\s*(?:Stop hook feedback|\[SYSTEM NOTIFICATION|<task-notification>|<system-reminder>|<wake reason=)")
