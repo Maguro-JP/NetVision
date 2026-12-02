@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""README を「魅せる」10 項目で見て、OK・NG・注意と点数を出す。
+"""README を「魅せる」11 項目で見て、OK・NG・注意と点数を出す。
 
 初めて開いた人が 10 秒で「何をする物か」「自分に要るか」「どう動かすか」を掴めるか、を機械で拾える範囲で見る。
 人が見る問いは references/structure.md。根拠の無い物（無いバッジ、無いファイルへのリンク、置き場所の語）は NG にし、
@@ -36,6 +36,17 @@ INSTALL = re.compile(r"インストール|install|導入|入れ方", re.I)
 USAGE = re.compile(r"使い方|usage|使用方法|使う", re.I)
 LICENSE = re.compile(r"ライセンス|license", re.I)
 TOC = re.compile(r"目次|table of contents|contents", re.I)
+STACK = re.compile(r"開発に使っている物|使っている技術|技術|built\s*with|tech\s*stack|開発環境", re.I)
+
+# 拡張子 → (言語の名前, README の節で名指しと数える語)。数の多い順に 1〜2 個を、名指しの対象にする
+LANGS = {
+    ".py": ("Python", r"Python"), ".ts": ("TypeScript", r"TypeScript"), ".tsx": ("TypeScript", r"TypeScript"),
+    ".js": ("JavaScript", r"JavaScript|Node\.js"), ".jsx": ("JavaScript", r"JavaScript|Node\.js"),
+    ".sh": ("Bash", r"Bash|シェル|shell"), ".rs": ("Rust", r"Rust"), ".go": ("Go", r"Go(?![a-z])"),
+    ".gd": ("GDScript", r"GDScript"), ".java": ("Java", r"Java(?!Script)"), ".kt": ("Kotlin", r"Kotlin"),
+    ".swift": ("Swift", r"Swift"), ".rb": ("Ruby", r"Ruby"), ".php": ("PHP", r"PHP"), ".cs": ("C#", r"C#"),
+    ".c": ("C", r"C 言語|C language|(?<![A-Za-z+#])C(?![A-Za-z+#])"), ".cpp": ("C++", r"C\+\+"),
+}
 
 
 def is_badge(url: str) -> bool:
@@ -80,6 +91,22 @@ def find(heads, pat, levels=(2, 3)):
         if h[0] in levels and pat.search(h[1]):
             return h
     return None
+
+
+def main_languages(root: Path, limit=2):
+    """追跡しているファイルの拡張子から、数の多い言語を最大 limit 個。git が無ければ .git と node_modules を除いて歩く。"""
+    r = subprocess.run(["git", "ls-files"], capture_output=True, text=True, cwd=root)
+    if r.returncode == 0:
+        names = r.stdout.splitlines()
+    else:
+        names = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not {".git", "node_modules"} & set(p.parts)]
+    count, pats = {}, {}
+    for n in names:
+        lang = LANGS.get(Path(n).suffix.lower())
+        if lang:
+            count[lang[0]] = count.get(lang[0], 0) + 1
+            pats[lang[0]] = lang[1]
+    return [(name, pats[name]) for name, _ in sorted(count.items(), key=lambda kv: -kv[1])[:limit]]
 
 
 def check(readme: Path, root: Path):
@@ -214,7 +241,24 @@ def check(readme: Path, root: Path):
     else:
         add("リンク", "OK", f"{len(targets)} 個")
 
-    # 10 仕上げ
+    # 10 開発に使っている物
+    st = find(heads, STACK)
+    if not st:
+        add("開発に使っている物", "NG", "「開発に使っている物」の節が無い（言語、枠組み、主な依存、検査の道具、AI を書く）")
+    else:
+        seg = "\n".join(body(lines, st))
+        miss = []
+        langs = main_languages(root)
+        if langs and not any(re.search(pat, seg) for _, pat in langs):
+            miss.append("主な言語（" + "、".join(n for n, _ in langs) + "）の名指し")
+        if (root / ".claude").is_dir() and "Claude Code" not in seg:
+            miss.append("Claude Code の語")
+        if miss:
+            add("開発に使っている物", "注意", "節に無い: " + "、".join(miss))
+        else:
+            add("開発に使っている物", "OK", st[1])
+
+    # 11 仕上げ
     problems, notes = [], []
     for k, h in enumerate(heads):
         seg = [l for l in lines[h[2] + 1:h[3]] if l.strip()]
@@ -246,9 +290,9 @@ def score(items):
     return ok, ng, warn
 
 
-def report(readme: Path, items, as_json=False):
+def report(readme: Path, items, as_json=False, root=None):
     if as_json:
-        print(json.dumps({"readme": str(readme), "items": items, "score": score(items)[0]}, ensure_ascii=False, indent=1))
+        print(json.dumps({"readme": str(readme), "items": items, "score": score(items)[0], "languages": [n for n, _ in main_languages(root)]}, ensure_ascii=False, indent=1))
         return
     print(f"== readme-showcase: {readme} ==")
     for i in items:
@@ -287,13 +331,13 @@ def main() -> int:
         items = check(readme, root)
         ok, ng, warn = score(items)
         bad = [i["name"] for i in items if i["status"] != "OK"]
-        print(f"README 注意: 点数 {ok}/{len(items)}（NG {ng}、注意 {warn}）" + ("。直す目安: " + "、".join(bad) if bad else "") + "（魅せる README の 10 項目。readme-showcase）")
+        print(f"README 注意: 点数 {ok}/{len(items)}（NG {ng}、注意 {warn}）" + ("。直す目安: " + "、".join(bad) if bad else "") + "（魅せる README の全項目。readme-showcase）")
         return 0
     if not readme.is_file():
         print(f"README が無い: {readme}")
         return 1 if a.strict else 0
     items = check(readme, root)
-    report(readme, items, a.json)
+    report(readme, items, a.json, root)
     return 1 if a.strict and score(items)[1] else 0
 
 

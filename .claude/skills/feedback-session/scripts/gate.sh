@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # feedback-session のゲート。Stop フックとして動く。
 # マーク（.claude/feedback-session）のあるセッションで、この返答の中で書いた文が
-# ★ ↩ ❕ ❔ で始まる 3 行以内でなければ exit 2 で止め、1 行に書き直させる。マークはユーザーが決めたもの。
+# ★ ↩ ❓ ✅ ❌ 🟡 🔵 で始まる 3 行以内でなければ exit 2 で止め、1 行に書き直させる。マークはユーザーが決めたもの。
 # 指示だけでは了解の返事や経過が混ざり続けたので、最後に機械で見る。
 # 途中の文（ツールを呼ぶ間に書いた文）も会話に出るので、返答の中の文は全部見る。
 set -uo pipefail
@@ -44,12 +44,12 @@ try:
 except Exception:
     sys.exit(0)
 lines = [l.strip() for t in texts for l in t.splitlines() if l.strip()]
-bad = [l for l in lines if l[0] not in "★⭐↩⏎❕❗❔❓"]
+bad = [l for l in lines if l[0] not in "★⭐↩⏎❕❗🔵✅❌🟡❔❓"]
 if bad or len(lines) > 3:
     sample = (bad or lines)[0][:60]
-    print(f"feedback-session: 会話に出す行は ★成果物 ↩返事 ❕1行報告 ❔質問 の4種類だけ（{len(lines)} 行、例: {sample}）。"
+    print(f"feedback-session: 会話に出す行は ★成果物 ↩返事 ❓質問 ✅通った ❌落ちた 🟡疑い 🔵知らせ の7種類だけ（{len(lines)} 行、例: {sample}）。"
           f"了解・経過・予定は書かず、ツールを呼ぶ間に文を書かない。"
-          f"「★ {topic} N回目: <何を変えてどうなったか1行>」に書き直す。成果物が無ければ「❕ {topic}: 落ちた N 件（<種類>）」。",
+          f"「★ {topic}: <何を変えてどうなったか1行>」に書き直す。成果物が無ければ「❌ {topic}: 落ちた N 件（<種類>）」。",
           file=sys.stderr)
     sys.exit(2)
 PY

@@ -1,6 +1,6 @@
 ---
 name: readme-showcase
-description: README を魅せる形で書く・直すとき。「README を書いて」「README を魅せる形に」「README を良くして」「リポジトリの顔を作って」「公開する」「リリースする」と言われたとき、新しいリポジトリを作ったとき、private を public にする前、Release を出す前に使う。一目で分かる・動かしたくなる・信用できるの 3 つの柱で、根拠のあるバッジとスクリーンショット、5 手以内のクイックスタートを置き、リポジトリから読み取れる事実だけを書く。`readme_check.py` が 10 項目で点数を出し、出す前に secret-leak-check と content-audit と docs-upkeep を通す。README を今の中身に合わせて保つだけなら docs-upkeep、docs の本文や API リファレンスには使わない。
+description: README を魅せる形で書く・直すとき。「README を書いて」「README を魅せる形に」「README を良くして」「リポジトリの顔を作って」「公開する」「リリースする」と言われたとき、新しいリポジトリを作ったとき、private を public にする前、Release を出す前に使う。一目で分かる・動かしたくなる・信用できるの 3 つの柱で、根拠のあるバッジとスクリーンショット、5 手以内のクイックスタートを置き、リポジトリから読み取れる事実だけを書く。`readme_check.py` が項目ごとに点数を出し、出す前に secret-leak-check と content-audit と docs-upkeep を通す。README を今の中身に合わせて保つだけなら docs-upkeep、docs の本文や API リファレンスには使わない。
 ---
 
 # 魅せる README
@@ -31,16 +31,25 @@ description: README を魅せる形で書く・直すとき。「README を書�
 | 9 | 設定 | 環境変数と設定ファイルの表（名前、既定、何に効くか） | 設定が無ければ省く |
 | 10 | 困ったとき | よくある失敗と直し方。問い合わせ先（Issue） | 無ければ省く |
 | 11 | 開発 | テストの流し方、貢献の受け方（PR を受けるか、決まり） | 無ければ省く |
-| 12 | ライセンス | ライセンスの名前と LICENSE へのリンク。必ず最後の節 | 省かない |
+| 12 | 開発に使っている物 | 言語、枠組み、主な依存、動かす環境、検査や試験の道具、開発に使っている AI。見出しは「開発に使っている物」 | 省かない |
+| 13 | ライセンス | ライセンスの名前と LICENSE へのリンク。必ず最後の節 | 省かない |
 
 節ごとの中身と例は `references/structure.md`、バッジの URL の形は `references/badges.md`、雛形は `assets/README.template.md`。
+
+## 開発に使っている物
+
+- 書く物: 言語、枠組み、主な依存、動かす環境、検査や試験の道具、開発に使っている AI。`.claude/` があるなら Claude Code と、スキルの出どころ
+- 根拠は、拡張子の数、manifest、`.github/workflows`、`import` の行。調べた物だけを書く
+- 版の数字を本文に並べない（古くなる）。使っていない物を飾りで書かない
+- 非公開の物（リポジトリ、サービス、社内の道具）の名前を書かない
+- 置く場所は、使い方のあと、ライセンスの前
 
 ## 根拠の決まり
 
 - リポジトリから読み取れる事実だけを書く。manifest（package.json、pyproject.toml、go.mod）、entrypoint、CI の設定、LICENSE、既存の README、画面が根拠
 - 根拠の無い物は書かない。無いバッジ、無い install コマンド、無い API、無い環境変数、無いベンチマーク、無いスクリーンショットを作らない。足りなければ省く
 - 書くか迷ったら省く。省くより作る方が信用を削る
-- ユーザーが言っていない値（名前、対象、文言）を決めたら「私の推測」と書き、直したあとに ❔ で 1 行聞く
+- ユーザーが言っていない値（名前、対象、文言）を決めたら「私の推測」と書き、直したあとに ❓ で 1 行聞く
 - 既存の README に良い文があれば残す。間違い、古い、重複だけ直す
 
 ## 手順
@@ -49,15 +58,15 @@ description: README を魅せる形で書く・直すとき。「README を書�
 2. 型を決める。CLI、ライブラリ、サービス、アプリ（ウィンドウ）、文書のどれか。型で要る節が変わる（CLI は使い方に CLI の例、ライブラリは import の例、アプリはスクリーンショットと起動の手順）
 3. 書く。`assets/README.template.md` から始め、節の順で埋める。文は ja-proofread の決まり（です・ます、助詞のある文、`**` を使わない）
 4. スクリーンショットを撮る。画面があるなら `scripts/shot.py <URL か HTML> docs/images/<名前>.png` で撮り、README の上に置く。画面が無ければ図か、使う所のコード
-5. 検査する。`scripts/readme_check.py` で 10 項目を見る。NG を直し、点数を 10/10 にする。注意は目安
+5. 検査する。`scripts/readme_check.py` で全項目を見る。NG を直し、全項目を OK にする。注意は目安
 6. 公開前の連携。README と画像を、secret-leak-check の `scan.py --tree`、content-audit の `audit.py --tree`（非公開の名前、メール、ID、費用、スクリーンショットに写った物）、ja-proofread の `proofread.py`、docs-upkeep の `docs_check.py`（壊れたリンク、無いファイル）に通す。precheck が README の差分に点数を注意で出す
-7. 出す。★ で README の場所と点数を 1 行。PR とマージは solo-pr-flow（❔ への返事のあと）
+7. 出す。★ で README の場所と点数を 1 行。PR とマージは solo-pr-flow（❓ への返事のあと）
 
 ## スクリプト
 
 | 何 | すること |
 |---|---|
-| `scripts/readme_check.py [README か root] [--strict] [--json] [--diff <base>]` | 10 項目（タイトル、1 文、バッジ、スクリーンショット、クイックスタート、インストール、使い方、ライセンス、リンク、仕上げ）を OK・NG・注意で出し、`点数 N/10` を 1 行で出す。`--strict` は NG があれば終了コード 1。`--diff <base>` は README が差分にあるときだけ見て、注意として出す（precheck が呼ぶ） |
+| `scripts/readme_check.py [README か root] [--strict] [--json] [--diff <base>]` | 全項目（タイトル、1 文、バッジ、スクリーンショット、クイックスタート、インストール、使い方、ライセンス、リンク、開発に使っている物、仕上げ）を OK・NG・注意で出し、`点数 N/M` を 1 行で出す。`--strict` は NG があれば終了コード 1。`--diff <base>` は README が差分にあるときだけ見て、注意として出す（precheck が呼ぶ） |
 | `scripts/shot.py <URL か HTML> <out.png> [--width 1280] [--height 800]` | スクリーンショットを Playwright で撮る（倍率 2）。Playwright が無ければ、撮り方を 1 行出して終了コード 2 |
 | `scripts/test_readme_check.py` | 作った中身で判定を確かめる |
 

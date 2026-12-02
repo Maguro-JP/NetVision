@@ -5,7 +5,7 @@
   1. このターンのツール呼び出しが 40 回を超えている
   2. このターンを始めた人の発言に、独立した指示が 3 個以上ある
   3. このターンで Agent も create_session も Workflow も使っていない
-  4. 返答に「❕ 並列: 分けない（理由）」の行が無い
+  4. 返答に「🔵 並列: 分けない（理由）」の行が無い
 止めたら、残りを分けるか、分けない理由を 1 行書けば通る。しきい値は推測で置いた値なので、環境変数で変えられる。
 親から分けられた子のセッション（プロンプトに「セッションやルーティンを作らない」がある）は見ない。
 
@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fanout_nudge import CHILD, SEQUENTIAL, count_instructions, user_forbids  # noqa: E402
 
-ESCAPE = re.compile(r"(?m)^[❕!]\s*並列[:：]")
+ESCAPE = re.compile(r"(?m)^[❕🔵❗!✅❌🟡]\s*並列[:：]")
 SPLIT_TOOL = re.compile(r"^(Agent|Task|Workflow)$|create_session$")
 
 
@@ -96,7 +96,7 @@ def main() -> int:
     if st["calls"] <= env_int("FANOUT_GATE_CALLS", 40) or n < env_int("FANOUT_GATE_ITEMS", 3):
         return 0
     print(f"指示が {n} 個あるのに、ツール呼び出し {st['calls']} 回を 1 本で進めている。残りを fanout.py plan で子のセッションに分けるか、"
-          "「❕ 並列: 分けない（理由）」を 1 行書く（feedback-session）", file=sys.stderr)
+          "「🔵 並列: 分けない（理由）」を 1 行書く（feedback-session）", file=sys.stderr)
     return 2
 
 

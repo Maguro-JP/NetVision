@@ -2,8 +2,8 @@
 """UserPromptSubmit フック: 短い一言のとき、前の文脈を差し込み、全文のプロンプトを組み立ててから動かせる。
 
 「やれ」「それも」「直して」のような一言は、対象も形も前の会話にある。会話が長いと、直前に出した
-成果物や ❔ が文脈の後ろに埋もれ、一言を文字どおりにだけ読んで聞き返したり、狭く作ったりする。
-そこで一言が短いときだけ、transcript から直前のユーザーの発言と自分の ★ ↩ ❕ ❔ の行を拾って差し込む。
+成果物や ❓ が文脈の後ろに埋もれ、一言を文字どおりにだけ読んで聞き返したり、狭く作ったりする。
+そこで一言が短いときだけ、transcript から直前のユーザーの発言と自分の ★ ↩ ❓ ✅ ❌ 🟡 🔵 の行を拾って差し込む。
 長い一言のときは何も出さない。毎ターンの差し込みを増やさないため。
 短い一言の数は metrics.jsonl に残し、週の報告（skill-upkeep）が読む。
 
@@ -31,7 +31,7 @@ HINT = re.compile(
 )
 SYSTEMISH = re.compile(r"^\s*<|wake reason|task-notification|SYSTEM NOTIFICATION|system-reminder|hook (?:success|additional)|This session is being continued|Summary:")
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
-MARKS = "★⭐↩⏎❕❗❔❓"
+MARKS = "★⭐↩⏎❕❗🔵✅❌🟡❔❓"
 
 
 def is_short(prompt: str) -> bool:
@@ -48,7 +48,7 @@ def text_of(c) -> str:
 
 
 def recent(path: str, current: str):
-    """(前のユーザーの一言, 自分の ★↩❕❔ の行, 答え待ちの ❔)。ツールの結果と通知は数えない。"""
+    """(前のユーザーの一言, 自分の ★↩❓✅❌🟡🔵 の行, 答え待ちの ❓)。ツールの結果と通知は数えない。"""
     users, marks, pending = [], [], ""
     for line in open(path, encoding="utf-8", errors="replace"):
         try:
@@ -117,7 +117,7 @@ def main() -> int:
         out += [f"- 前の一言: {cut(u)}" for u in users]
         out += [f"- 自分の行: {cut(m)}" for m in marks]
     if pending:
-        out.append(f"- 答え待ちの ❔: {cut(pending)}（「やれ」「はい」「それで」はこれへの答え）")
+        out.append(f"- 答え待ちの ❓: {cut(pending)}（「やれ」「はい」「それで」はこれへの答え）")
     print("\n".join(out))
     return 0
 

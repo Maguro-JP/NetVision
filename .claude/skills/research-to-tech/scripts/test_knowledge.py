@@ -176,7 +176,7 @@ class Gate(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def test_escape_line(self):
-        code, out = gate([user("直して"), assistant("", [SEARCH]), assistant("★ 直しました\n❕ 調べ物: 知識にしない（版の番号を見ただけ）", [EDIT])])
+        code, out = gate([user("直して"), assistant("", [SEARCH]), assistant("★ 直しました\n🔵 調べ物: 知識にしない（版の番号を見ただけ）", [EDIT])])
         self.assertEqual(code, 0, out)
 
     def test_old_research_is_outside_window(self):
@@ -185,7 +185,7 @@ class Gate(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def test_hook_feedback_is_same_turn(self):
-        lines = [user("直して"), assistant("", [SEARCH]), assistant("★", [EDIT]), user("Stop hook feedback: x"), assistant("❕ 足しました")]
+        lines = [user("直して"), assistant("", [SEARCH]), assistant("★", [EDIT]), user("Stop hook feedback: x"), assistant("🔵 足しました")]
         code, _ = gate(lines)
         self.assertEqual(code, 2)
         code, _ = gate(lines, active=True)

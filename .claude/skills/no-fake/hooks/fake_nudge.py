@@ -73,7 +73,7 @@ def main() -> int:
     fs.record("nudge", found, str(d.get("session_id") or ""))
     shown = "／".join((f"{f.line} 行 " if f.line else "") + f"{f.kind}（{f.what[:44]}）" for f in found[:3])
     more = f" ほか {len(found) - 3} 件" if len(found) > 3 else ""
-    line = "「❕ 弱めた: <何>（理由）」" if all(f.kind in ("テスト", "弱めた") and f.id != "T02" for f in found) else "「❕ 見せかけ: <何>（理由）」"
+    line = "「🟡 弱めた: <何>（理由）」" if all(f.kind in ("テスト", "弱めた") and f.id != "T02" for f in found) else "「🟡 見せかけ: <何>（理由）」"
     text = f"no-fake: {Path(rel).name} に重大 {len(found)} 件。{shown}{more}。いま直す。残すなら返答に{line}を 1 行書く（no-fake）"
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text[:400]}}, ensure_ascii=False))
     return 0

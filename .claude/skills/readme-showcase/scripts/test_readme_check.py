@@ -53,6 +53,10 @@ python3 app.py docs/
 
 出力の最後の行が `誤り 0` なら通っています。[設計](docs/design.md) も見てください。
 
+## 開発に使っている物
+
+Python 3 の標準ライブラリだけで動かしています。
+
 ## ライセンス
 
 MIT License。[LICENSE](LICENSE) を見てください。
@@ -68,6 +72,8 @@ class Check(unittest.TestCase):
         (self.root / "docs" / "img" / "screenshot.png").write_bytes(b"\x89PNG")
         (self.root / "docs" / "design.md").write_text("# 設計\n", encoding="utf-8")
         (self.root / "LICENSE").write_text("MIT\n", encoding="utf-8")
+        (self.root / "app.py").write_text("print(1)\n", encoding="utf-8")
+        (self.root / "b.py").write_text("print(2)\n", encoding="utf-8")
         self.readme = self.root / "README.md"
 
     def tearDown(self):
@@ -78,9 +84,9 @@ class Check(unittest.TestCase):
         items = check(self.readme, self.root)
         return {i["name"]: i for i in items}, score(items)
 
-    def test_good_is_10(self):
+    def test_good_is_full(self):
         items, (ok, ng, warn) = self.run_check(GOOD)
-        self.assertEqual((ok, ng, warn), (10, 0, 0), [i for i in items.values() if i["status"] != "OK"])
+        self.assertEqual((ng, warn, ok), (0, 0, len(items)), [i for i in items.values() if i["status"] != "OK"])
 
     def test_missing_quick_license_badge(self):
         text = GOOD.replace("## クイックスタート", "## 手順").replace("## ライセンス", "## 謝辞")
@@ -89,7 +95,25 @@ class Check(unittest.TestCase):
         self.assertEqual(items["クイックスタート"]["status"], "NG")
         self.assertEqual(items["ライセンス"]["status"], "NG")
         self.assertEqual(items["バッジ"]["status"], "NG")
-        self.assertLess(ok, 10)
+        self.assertLess(ok, len(items))
+
+    def test_stack_section(self):
+        name = "開発に使っている物"
+        # 節が無い: NG
+        items, _ = self.run_check(GOOD.replace("## 開発に使っている物\n\nPython 3 の標準ライブラリだけで動かしています。\n\n", ""))
+        self.assertEqual(items[name]["status"], "NG")
+        # 節はあるが、主な言語（Python）の名指しが無い: 注意
+        items, _ = self.run_check(GOOD.replace("Python 3 の標準ライブラリだけで", "標準の道具だけで"))
+        self.assertEqual(items[name]["status"], "注意")
+        # 英語の見出しでも、言語があれば OK
+        items, _ = self.run_check(GOOD.replace("## 開発に使っている物", "## Built with"))
+        self.assertEqual(items[name]["status"], "OK")
+        # .claude/ があるリポジトリは Claude Code の語が要る
+        (self.root / ".claude").mkdir()
+        items, _ = self.run_check(GOOD)
+        self.assertEqual(items[name]["status"], "注意")
+        items, _ = self.run_check(GOOD.replace("だけで動かしています。", "だけで動かし、Claude Code で開発しています。"))
+        self.assertEqual(items[name]["status"], "OK")
 
     def test_license_file_missing(self):
         (self.root / "LICENSE").unlink()

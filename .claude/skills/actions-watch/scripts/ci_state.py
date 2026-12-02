@@ -27,6 +27,28 @@ PUSH = re.compile(r"\bgit\s+push\b|\bgh\s+pr\s+create\b")
 # PreToolUse のフックに止められた呼び出しの結果。is_error が付かない形でも文に出る
 BLOCKED_RESULT = re.compile(r"hook error|PreToolUse[^\n]{0,40}(?:blocked|denied|returned)|blocking hook", re.I)
 PUSH_TOOLS = ("push_files", "create_or_update_file", "create_pull_request", "update_pull_request_branch", "merge_pull_request")
+# GitHub の MCP が使えないときの経路（gh api）。引用の中は文章なので外してから読む。-f などの値があれば、方法の既定は POST
+QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
+GH_API = re.compile(r"\bgh\s+api\b[^\n;|&]*")
+API_PULLS = re.compile(r"repos/([\w.-]+)/([\w.-]+)/pulls(?:/(\d+)(/merge)?)?(?![\w/])")
+METHOD = re.compile(r"(?:-X|--method)[\s=]+([A-Za-z]+)")
+FIELDS = re.compile(r"(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?=\s|=|$)")
+
+
+def gh_api_pr(cmd: str):
+    """gh api の PR の作成かマージ。("create_pull_request" か "merge_pull_request", owner, repo, 番号) か None。"""
+    for seg in GH_API.finditer(QUOTED.sub("", cmd)):
+        part = seg.group(0)
+        m = METHOD.search(part)
+        method = m.group(1).upper() if m else ("POST" if FIELDS.search(part) else "GET")
+        p = API_PULLS.search(part)
+        if not p:
+            continue
+        if not p.group(3) and method == "POST":
+            return "create_pull_request", p.group(1), p.group(2), ""
+        if p.group(3) and p.group(4) and method == "PUT":
+            return "merge_pull_request", p.group(1), p.group(2), p.group(3)
+    return None
 
 
 def text_of(content) -> str:
@@ -66,10 +88,10 @@ def read(path: str) -> dict:
 
     出来事は、PR を作る・push する呼び出し（その後の Actions は古い）と、人の発言の位置（このターンの判定に使う）。
     止められた呼び出し（結果がエラー、フックの差し戻し）は、PR も push も起きていないので出来事に入れない。
-    結果がまだ無い呼び出しは、起きたものとして残す。
+    結果がまだ無い呼び出しは、起きたものとして残す。結果が出たかどうかは、出来事の done に入れる。
     """
     events, acts, users = [], [], []
-    failed_ids = set()
+    failed_ids, result_ids = set(), set()
     with open(path, encoding="utf-8", errors="replace") as f:
         for i, line in enumerate(f):
             if "head_sha" in line:
@@ -88,7 +110,11 @@ def read(path: str) -> dict:
                         name = str(x.get("name", ""))
                         inp = x.get("input") or {}
                         cmd = str(inp.get("command", ""))
-                        if any(t in name for t in PUSH_TOOLS) or (name == "Bash" and PUSH.search(cmd)):
+                        api = gh_api_pr(cmd) if name == "Bash" else None
+                        if api:
+                            # gh api の作成とマージは、MCP の同じ呼び出しと同じ名前で残す（購読の見落としと、判定中のマージを数える所が同じに働く）
+                            acts.append({"id": x.get("id"), "line": i, "tool": f"Bash:{api[0]}", "cmd": cmd[:200], "pr": f"{api[1]}/{api[2]}#{api[3]}"})
+                        elif any(t in name for t in PUSH_TOOLS) or (name == "Bash" and PUSH.search(cmd)):
                             acts.append({"id": x.get("id"), "line": i, "tool": name, "cmd": cmd[:200], "pr": f"{inp.get('owner', '')}/{inp.get('repo', '')}#{inp.get('pullNumber') or inp.get('pull_number') or ''}"})
             elif '"type":"user"' in line or '"type": "user"' in line:
                 try:
@@ -101,8 +127,9 @@ def read(path: str) -> dict:
                 is_result = not isinstance(c, str) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c)
                 if is_result:
                     failed_ids.update(x.get("tool_use_id") for x in c if isinstance(x, dict) and x.get("type") == "tool_result" and failed_result(x))
+                    result_ids.update(x.get("tool_use_id") for x in c if isinstance(x, dict) and x.get("type") == "tool_result")
                 users.append({"line": i, "result": is_result, "text": text_of(c)[:4000]})
-    acts = [a for a in acts if not (a["id"] and a["id"] in failed_ids)]
+    acts = [dict(a, done=bool(a["id"] and a["id"] in result_ids)) for a in acts if not (a["id"] and a["id"] in failed_ids)]
     return {"events": events, "acts": acts, "users": users}
 
 
@@ -112,8 +139,18 @@ def latest(state: dict, pr_number: int, repo: str = "") -> dict:
     if not evs:
         return {}
     last = evs[-1]
-    stale = any(a["line"] > last["line"] and (a["pr"].endswith(f"#{pr_number}") or a["tool"] == "Bash") for a in state["acts"])
-    return {**last, "stale": stale}
+
+    def after(a: dict) -> bool:
+        if a["line"] <= last["line"]:
+            return False
+        same = a["pr"].endswith(f"#{pr_number}")
+        if same and "merge_pull_request" in a["tool"] and not a.get("done"):
+            # この PR への、結果がまだ無いマージの呼び出し。マージの前のフックが判定している最中の呼び出し自身が、記録に入っていることがある。
+            # まだ何も起きていないので、通知のあとの push に数えない（数えると、通った PR のマージが 1 回止まり、同じ呼び出しの 2 回目で通る）
+            return False
+        return same or a["tool"] == "Bash"
+
+    return {**last, "stale": any(after(a) for a in state["acts"])}
 
 
 NOT_HUMAN = re.compile(r"^\s*(?:Stop hook feedback|\[SYSTEM NOTIFICATION|<task-notification>|<system-reminder>|<wake reason=)")

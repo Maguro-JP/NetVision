@@ -128,13 +128,13 @@ scripts/inspect.py --json     # 機械が読む形
 
 | キー | 意味 |
 |---|---|
-| `auto_merge` | 自分の PR を確認なしでマージしてよいか |
+| `auto_merge` | true なら、precheck と Actions が通ったら聞かずに PR を作ってマージする。false なら、マージの前に ❓ で聞く |
 | `merge_method` | `squash` / `merge` / `rebase` |
 | `delete_branch` | マージ後にリモートのブランチを消すか |
 | `draft_is_default` | 常に draft で PR を作る運用か |
 | `max_open_prs` | 同時に開いてよい PR の本数。`null` は制限なし |
 | `branch_prefix` | ブランチの接頭辞。`null` は指定なし |
-| `human_review_required` | 人のレビューが要るか。true なら `auto_merge` は必ず false |
+| `human_review_required` | 人のレビューが要るか。true なら `auto_merge` は必ず false で、マージの前に ❓ で聞く |
 | `loop_interval` | `auto-dev` のループ間隔。`null` は自動 |
 | `push_policy` | `batch` / `never` / `each`。デフォルトは `batch` |
 | `policy_checks` | 規約を検査する CI の名前。落ちてもコードを直さない |

@@ -21,6 +21,30 @@ def gh(*args, check=True):
     return r.stdout
 
 
+def judge(branches, default, open_heads, contained, closed_prs):
+    """消すブランチと残すブランチを決める。API は呼ばない（closed_prs はブランチ名から閉じた PR の一覧を返す関数）。
+
+    消せるのは、デフォルトブランチに含まれるか、閉じた PR がマージ済みのブランチだけ。
+    デフォルトブランチ、開いている PR のブランチ、含まれず PR もマージされていないブランチ（未マージの変更）は、消すと戻せないので残す。
+    """
+    keep, drop = [], []
+    for b in branches:
+        if b == default:
+            continue
+        if b in open_heads:
+            keep.append((b, "PR が開いている"))
+            continue
+        if b in contained:
+            drop.append((b, "main ブランチに含まれる"))
+            continue
+        prs = closed_prs(b)
+        if any(p.get("merged_at") for p in prs):
+            drop.append((b, f"PR #{[p['number'] for p in prs if p.get('merged_at')][0]} がマージ済み"))
+        else:
+            keep.append((b, "PR が無く、main ブランチに無いコミットがある" if not prs else "PR は閉じたがマージされていない"))
+    return keep, drop
+
+
 def main():
     a = sys.argv[1:]
     if not a:
@@ -38,7 +62,6 @@ def main():
         if len(chunk) < 100:
             break
         page += 1
-    branches = [b for b in branches if b != default]
 
     open_heads = {p["head"]["ref"] for p in json.loads(gh(f"repos/{repo}/pulls?state=open&per_page=100"))}
 
@@ -49,22 +72,13 @@ def main():
                                       capture_output=True, text=True, check=True).stdout.split()
     contained = {b.removeprefix("origin/") for b in merged_local}
 
-    keep, drop = [], []
-    for b in branches:
-        if b in open_heads:
-            keep.append((b, "PR が開いている"))
-            continue
-        if b in contained:
-            drop.append((b, "main ブランチに含まれる"))
-            continue
+    def closed_prs(b):
         q = urllib.parse.quote(f"{owner}:{b}", safe="")
-        prs = json.loads(gh(f"repos/{repo}/pulls?state=closed&head={q}&per_page=5", check=False) or "[]")
-        if any(p.get("merged_at") for p in prs):
-            drop.append((b, f"PR #{[p['number'] for p in prs if p.get('merged_at')][0]} がマージ済み"))
-        else:
-            keep.append((b, "PR が無く、main ブランチに無いコミットがある" if not prs else "PR は閉じたがマージされていない"))
+        return json.loads(gh(f"repos/{repo}/pulls?state=closed&head={q}&per_page=5", check=False) or "[]")
 
-    print(f"{repo}（main ブランチ {default}）: ブランチ {len(branches)} 本、消せる {len(drop)}、残す {len(keep)}")
+    keep, drop = judge(branches, default, open_heads, contained, closed_prs)
+
+    print(f"{repo}（main ブランチ {default}）: ブランチ {len(keep) + len(drop)} 本、消せる {len(drop)}、残す {len(keep)}")
     for b, why in drop:
         print(f"  消す  {b}  — {why}")
     for b, why in keep:

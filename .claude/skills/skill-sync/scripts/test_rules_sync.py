@@ -43,6 +43,14 @@ class RulesSync(unittest.TestCase):
             self.assertTrue(s.endswith("- 新しい決まり。中身\n"))  # 末尾に余分な空行を作らない（precheck の diff --check で落ちる）
             self.assertEqual(plan(CIEL, s), ([], []))
 
+    def test_local_line_that_only_mentions_a_skill_name_is_kept(self):
+        # 本文に long-dev と書いてあるだけの固有の行を、先頭が long-dev で始まる Ciel の行で上書きしない
+        ciel = "## ユーザーの決めたこと\n\n- long-dev のルーティンは、紐づける（今のセッション）\n"
+        target = "## ユーザーの決めたこと\n\n- 100% は一時的な物として扱う。long-dev の回でも測り直す\n"
+        add, replace = plan(ciel, target)
+        self.assertEqual(replace, [])
+        self.assertEqual([key(l) for l in add], ["long-dev のルーティンは、紐づける"])
+
     def test_no_section(self):
         self.assertEqual(plan(CIEL, "# App\n\n本文だけ\n"), (None, None))
 

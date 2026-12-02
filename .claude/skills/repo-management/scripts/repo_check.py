@@ -88,6 +88,27 @@ def stage_policy(root):
     return row("方針（workspace-policy）", "注意", ".claude/policy/ に記録が無い", "初めて PR を作る前に workspace-policy で決めて記録する")
 
 
+def about_note(root, languages):
+    """GitHub の説明（About）と topics に、使っている言語が書いてあるかを読む。設定は変えない。(状態, 一言) を返し、取れなければ ("見ていない", 理由)。"""
+    url = git(root, "remote", "get-url", "origin")
+    m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    if not m:
+        return "見ていない", "origin が GitHub ではない"
+    code, out = run(["gh", "api", f"repos/{m.group(1)}/{m.group(2)}"], root, timeout=60)
+    try:
+        info = json.loads(out)
+    except ValueError:
+        return "見ていない", "gh api が取れない"
+    if code != 0 or not isinstance(info, dict):
+        return "見ていない", "gh api が取れない"
+    text = " ".join([info.get("description") or ""] + list(info.get("topics") or [])).lower()
+    if not text.strip():
+        return "注意", "GitHub の説明と topics が空"
+    if languages and not any(l.lower() in text for l in languages):
+        return "注意", "GitHub の説明と topics に主な言語（" + "、".join(languages) + "）が無い"
+    return "OK", ""
+
+
 def stage_readme(root):
     stage = "README（readme-showcase）"
     if not (root / "README.md").is_file():
@@ -105,7 +126,12 @@ def stage_readme(root):
     warn = [i["name"] for i in items if i["status"] == "注意"]
     why = f"点数 {data.get('score', 0)}/{len(items)}" + (f"、NG: {'、'.join(ng)}" if ng else "") + (f"、注意: {'、'.join(warn)}" if warn else "")
     if ng:
-        return row(stage, "注意", why, "readme-showcase の 10 項目で NG を直し、10/10 にする")
+        return row(stage, "注意", why, "readme-showcase の項目で NG を直し、全項目を OK にする")
+    state, note = about_note(root, data.get("languages", []))
+    if state == "注意":
+        return row(stage, "注意", why + "、" + note, "GitHub の説明（About）と topics に、使っている言語や枠組みを書く（設定はユーザーが変える）")
+    if state == "見ていない":
+        why += f"、GitHub の説明と topics は見ていない（{note}）"
     return row(stage, "OK", why, "")
 
 
@@ -200,7 +226,7 @@ def stage_pr(root):
     state = Path(os.environ.get("PR_GATE_STATE") or Path.home() / ".claude" / "state" / "pr-gate")
     stamp = state / f"{repo_name(root)}.json"
     if not stamp.is_file():
-        return row(stage, "注意", "precheck の記録が無い", "PR の前に precheck.py を通し、❔ で返事を待つ（solo-pr-flow）")
+        return row(stage, "注意", "precheck の記録が無い", "PR の前に precheck.py を通す。方針で要るときだけ ❓ で返事を待つ（solo-pr-flow）")
     try:
         d = json.loads(stamp.read_text(encoding="utf-8"))
     except ValueError:

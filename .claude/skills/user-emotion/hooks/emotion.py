@@ -17,7 +17,10 @@ import sys
 import time
 from pathlib import Path
 
-SYSTEMISH = re.compile(r"^\s*<|wake reason|task-notification|SYSTEM NOTIFICATION|system-reminder|Stop hook feedback|This session is being continued")
+# 人の発言ではない文。通知、フックの差し戻し、要約のほか、システムの知らせ 3 種（返事が無いときの催促、作業プロセスの再起動、
+# ほかのセッションからの文）。知らせは同じ文が何度も来るので、人の発言と数えると「同じ指示が 3 回目」になる。文頭に来る形だけを除く
+SYSTEMISH = re.compile(r"^\s*<|wake reason|task-notification|SYSTEM NOTIFICATION|system-reminder|Stop hook feedback|This session is being continued"
+                       r"|^\s*The user hasn.t heard from you in a while|^\s*This session.s worker process was restarted|^\s*Another Claude session sent a message")
 # 強い順。先に当たったものを感情とする
 CUES = [
     ("怒り", re.compile(r"無能|クソ|ふざけ|ゴミ|最悪|ありえない|信用できない|バカ|馬鹿|アホ|使えない|何回言わせ|いい加減にしろ")),  # content-audit: ignore（検出語の一覧）
@@ -29,7 +32,7 @@ CUES = [
 GUIDE = {
     "怒り": "謝らない、言い訳しない、聞き返さない。今の一言をそのまま実行し、返答は 1〜2 行。やらなかった理由を 1 行で書き、lessons に 1 件足す",
     "いらだち": "謝らない、言い訳しない、聞き返さない。今の一言をそのまま実行し、返答は 1〜2 行。同じ確認を繰り返さない",
-    "急かし": "残りは裏（run_in_background、Agent）に出し、できた分を ❕ 1 行で返す。予定を書かない",
+    "急かし": "残りは裏（run_in_background、Agent）に出し、できた分を 🔵 1 行で返す。予定を書かない",
     "失望": "同じ失敗。前回の失敗を lessons に 1 件書き、今回は動かして確かめてから出す。言い訳しない",
     "承認": "確認を増やさない。次の成果物へ進む。返事は成果物で",
 }

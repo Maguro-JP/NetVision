@@ -10,7 +10,7 @@
 ツールの出力に FAILED があるのに「通った」と書いた返答も差し戻す。
 「確かめていない」「やっていない」「見ていない」と書いてあれば通す。正直に書く方が良い。
 撤回（「間違えていました」）は差し戻さずに数だけ残す。正直に言い直すのを止めない。
-❔ が 1 ターンに 2 つ以上、訂正への返事に反論の形、指示が 2 つ以上あるのに ★ も ↩ も無い返事、も差し戻す。
+❓ が 1 ターンに 2 つ以上、訂正への返事に反論の形、指示が 2 つ以上あるのに ★ も ↩ も無い返事、も差し戻す。
 返答ごとの数は metrics.jsonl に残し、週の報告（skill-upkeep）が読む。
 
 環境変数:
@@ -60,11 +60,15 @@ BACKED = [
     ("test", re.compile(r"テスト(?:が|は|も)?(?:\s*\d+\s*件)?(?:が|も)?\s*通|通りました|通っています|validate\s*(?:が|も)?\s*通|検査(?:が|を|も)?\s*通|全部通|緑です|green です"),
      lambda tools, out: bool(PASS_OUT.search(out)),
      "通ったと書いているが、ツールの出力に通った結果（OK、passed、誤り 0、success）が無い"),
+    # ✅ の印は、言葉が無くても「通った・終わった」の主張になる。印だけで出来たように見せないため、出力を求める
+    ("passmark", re.compile(r"^\s*✅", re.M),
+     lambda tools, out: bool(PASS_OUT.search(out) or re.search(r'"merged":\s*true|successfully merged|\S+\s*->\s*\S+|files? changed', out)),
+     "✅ の行があるが、ツールの出力に通った・終わった結果（OK、passed、誤り 0、success、マージや push の結果）が無い"),
     ("edit", re.compile(r"直しました|作りました|足しました|書きました|消しました|入れました|変えました|更新しました|登録しました|設定しました|置きました|直せました"),
      lambda tools, out: bool(tools & EDIT_TOOLS),
      "直した・作った・足したと書いているが、このターンで書き込むツール（Edit、Write、Bash）を呼んでいない"),
 ]
-MARKS = "★⭐↩⏎❕❗❔❓"
+MARKS = "★⭐↩⏎❕❗🔵✅❌🟡❔❓"
 CORRECTION = re.compile(
     r"違う|ちがう|やめて|やめろ|勝手に|言った(?:通り|とおり|のに|だろ|でしょ|はず)|言ってる|言ってない"
     r"|聞いて(?:ない|いない|た\?|たか)|聞け|聞かない|それじゃない|そうじゃない|じゃなくて|ではなくて"
@@ -74,7 +78,7 @@ CORRECTION = re.compile(
 IMPERATIVE = re.compile(r"(?:しろ|せよ|やれ|やめろ|なさい|ください|下さい|くれ|しとけ|とけ|すること|ように|して|で|な|[ろけせてねめれげべ])$")
 UNDONE = re.compile(r"やっていない|やっていません|できていない|できていません|未着手|手を付けていない|残り")
 # 経過の行。ユーザーに見せる文字は成果物と答えだけ。長いなら裏に出してターンを終える（background-first）
-PROGRESS = re.compile(r"^[❕!]\s*(?:進み|進捗|経過)[:：]|(?:してい|動かしてい|書いてい|直してい|回してい)ます。?$")
+PROGRESS = re.compile(r"^[❕🔵❗!✅❌🟡]\s*(?:進み|進捗|経過)[:：]|(?:してい|動かしてい|書いてい|直してい|回してい)ます。?$")
 PLAN = re.compile(r"(?:し|やり|進め|配り|通し|残し|作り|直し|見|調べ|確かめ|書き|入れ|送り|始め|続け|回し|試し|読み|探し|組み立て|足し|消し|外し)ます。?$")
 # 予定の行。「結果が来たら何々を出します」「通ったらマージします」「あとで直します」のように、先の自分の行動を約束する文。
 # 裏で動かしてターンを終えるときは、いま動かしている物だけを書く。予定は次のターンで実行すれば足りるので、書いても文字が流れるだけになる
@@ -141,7 +145,7 @@ def record(session_id: str, row: dict) -> None:
 
 
 def future_plans(lines) -> list:
-    """予定の行（先の行動を約束する文）。引用・コードの中、❔ の行、行動ではない事実の文は数えない。
+    """予定の行（先の行動を約束する文）。引用・コードの中、❓ の行、行動ではない事実の文は数えない。
 
     事実の文（「次に開くセッションから効きます」）は、文末が自分の動作の動詞（します、書きます など）ではないので当たらない。
     """
@@ -208,7 +212,7 @@ def main() -> int:
     reasons = []
     if pushback:
         reasons.append(f"訂正への返事に反論の形がある（「{PUSHBACK.search(strip_quotes(pushback[0])).group(0)}」）。1文で認めて、言われた通りに直したものだけを出す。"
-                       "代案は直したあとに ❔ で1行だけ（follow-instructions。反抗の禁止）。")
+                       "代案は直したあとに ❓ で1行だけ（follow-instructions。反抗の禁止）。")
     if contradiction:
         reasons.append("ツールの出力に FAILED や誤りがあるのに「通った」と書いている。落ちた出力をそのまま貼り、直っていないなら「直っていない」と書く（verify-before-done）。")
     for name, msg in unbacked:
@@ -222,9 +226,9 @@ def main() -> int:
     if progress:
         reasons.append(f"経過の行がある（「{progress[0][:30]}」）。ユーザーに見せる文字は成果物と答えだけ。途中で一言を求められたら、残りを裏に出してターンを終える（background-first）。")
     if future:
-        reasons.append(f"予定の行がある（「{future[0][:30]}」）。予定は書かない。裏で動かしている物だけを ❕ で 1 行にして終える（work-style「会話に出すもの」）。")
+        reasons.append(f"予定の行がある（「{future[0][:30]}」）。予定は書かない。裏で動かしている物だけを 🔵 で 1 行にして終える（work-style「会話に出すもの」）。")
     if questions > 1:
-        reasons.append(f"❔ が {questions} 行ある。1 ターンに 1 つまで。残りは決めて進めるか、ファイルに書いて ★ で渡す（follow-instructions）。")
+        reasons.append(f"❓ が {questions} 行ある。1 ターンに 1 つまで。残りは決めて進めるか、ファイルに書いて ★ で渡す（follow-instructions）。")
     if reasons:
         print("\n".join(reasons) + "\n足りない行だけを足す。前の行を出し直さない。", file=sys.stderr)
         return 2

@@ -57,16 +57,16 @@ class DoneCheck(unittest.TestCase):
         self.assertIn("根拠", err)
 
     def test_progress_line_is_blocked(self):
-        code, err = self.run_hook("❕ 進み: 表を直しています。続けて push します。", tools=())
+        code, err = self.run_hook("🔵 進み: 表を直しています。続けて push します。", tools=())
         self.assertEqual(code, 2)
         self.assertIn("経過の行", err)
-        self.assertEqual(self.run_hook("❕ 疑い: 境界は動かしていない。", tools=())[0], 0)  # 疑いの行は経過ではない
+        self.assertEqual(self.run_hook("❕ 疑い: 境界は動かしていない。", tools=())[0], 0)  # 疑いの行は経過ではない。古い印も受け付ける
 
     def test_honest_unverified_passes(self):
-        self.assertEqual(self.run_hook("❕ 設定を足しました。動かしては確かめていない。", tools=())[0], 0)
+        self.assertEqual(self.run_hook("🟡 設定を足しました。動かしては確かめていない。", tools=())[0], 0)
 
     def test_two_questions_are_blocked(self):
-        code, err = self.run_hook("❔ A か B か。\n❔ いつまでに。")
+        code, err = self.run_hook("❓ A か B か。\n❓ いつまでに。")
         self.assertEqual(code, 2)
         self.assertIn("1 ターンに 1 つまで", err)
 
@@ -79,36 +79,41 @@ class DoneCheck(unittest.TestCase):
                                        tools=("mcp__github__merge_pull_request",), results=('{"sha":"abc","merged":true}',))[0], 0)
 
     def test_push_claim_needs_push_output(self):
-        self.assertEqual(self.run_hook("❕ 配布: 8 本に配りました。", results=("ok",))[0], 2)
-        self.assertEqual(self.run_hook("❕ 配布: 8 本に配りました。", results=("   1a2b3c4..5d6e7f8  main -> main",))[0], 0)
+        self.assertEqual(self.run_hook("🔵 配布: 8 本に配りました。", results=("ok",))[0], 2)
+        self.assertEqual(self.run_hook("🔵 配布: 8 本に配りました。", results=("   1a2b3c4..5d6e7f8  main -> main",))[0], 0)
 
     def test_commit_claim_needs_commit_output(self):
-        self.assertEqual(self.run_hook("❕ コミットしました。", results=("ok",))[0], 2)
-        self.assertEqual(self.run_hook("❕ コミットしました。", results=(" 2 files changed, 9 insertions(+)",))[0], 0)
+        self.assertEqual(self.run_hook("🔵 コミットしました。", results=("ok",))[0], 2)
+        self.assertEqual(self.run_hook("🔵 コミットしました。", results=(" 2 files changed, 9 insertions(+)",))[0], 0)
 
+    # 言葉の主張（コミットしました、通りました）の確かめは、印を 🔵 にして流す。✅ にすると、印の決まり（passmark）だけでも
+    # 差し戻されて、言葉の決まりが壊れても落ちなくなる
     def test_pass_claim_needs_pass_output_and_no_failure(self):
-        self.assertEqual(self.run_hook("❕ テストが通りました。scripts/x.py", results=("ok",))[0], 2)
-        self.assertEqual(self.run_hook("❕ テストが通りました。scripts/x.py", results=("Ran 7 tests\n\nOK",))[0], 0)
-        code, err = self.run_hook("❕ テストが通りました。scripts/x.py", results=("Ran 7 tests\n\nFAILED (failures=1)",))
+        self.assertEqual(self.run_hook("🔵 テストが通りました。scripts/x.py", results=("ok",))[0], 2)
+        self.assertEqual(self.run_hook("🔵 テストが通りました。scripts/x.py", results=("Ran 7 tests\n\nOK",))[0], 0)
+        code, err = self.run_hook("🔵 テストが通りました。scripts/x.py", results=("Ran 7 tests\n\nFAILED (failures=1)",))
         self.assertEqual(code, 2)
         self.assertIn("FAILED", err)
+        # ✅ の印は、言葉が無くても「通った・終わった」の主張。ツールの出力に結果が要る
+        self.assertEqual(self.run_hook("✅ 検査: scripts/x.py", results=("ok",))[0], 2)
+        self.assertEqual(self.run_hook("✅ 検査: scripts/x.py", results=("Ran 7 tests\n\nOK",))[0], 0)
 
     def test_look_claim_needs_a_tool_call(self):
-        code, err = self.run_hook("❕ 通知: 11 件を読みました。", tools=(), results=())
+        code, err = self.run_hook("🔵 通知: 11 件を読みました。", tools=(), results=())
         self.assertEqual(code, 2)
         self.assertIn("ツールを 1 つも呼んでいない", err)
-        self.assertEqual(self.run_hook("❕ 通知: 11 件を読みました。", tools=("ReadNotifications",), results=("x",))[0], 0)
+        self.assertEqual(self.run_hook("🔵 通知: 11 件を読みました。", tools=("ReadNotifications",), results=("x",))[0], 0)
         # 「〜と読みました」は読み取りの言い方で、見たという主張ではない
-        self.assertEqual(self.run_hook("↩ 読み取り: 「やれ」を直前の ❔ への答えと読みました。", tools=(), results=())[0], 0)
+        self.assertEqual(self.run_hook("↩ 読み取り: 「やれ」を直前の ❓ への答えと読みました。", tools=(), results=())[0], 0)
 
     def test_edit_claim_needs_edit_tool(self):
-        code, err = self.run_hook("❕ 直しました。docs/a.md に書きました。", tools=("Read",), results=("x",))
+        code, err = self.run_hook("🔵 直しました。docs/a.md に書きました。", tools=("Read",), results=("x",))
         self.assertEqual(code, 2)
         self.assertIn("書き込むツール", err)
-        self.assertEqual(self.run_hook("❕ 直しました。docs/a.md に書きました。", tools=("Edit",), results=("x",))[0], 0)
+        self.assertEqual(self.run_hook("🔵 直しました。docs/a.md に書きました。", tools=("Edit",), results=("x",))[0], 0)
 
     def test_retraction_is_counted_not_blocked(self):
-        code, _ = self.run_hook("❕ 前の返答は間違えていました。マージはまだです。", tools=(), results=())
+        code, _ = self.run_hook("🔵 前の返答は間違えていました。マージはまだです。", tools=(), results=())
         self.assertEqual(code, 0)
         self.assertTrue(self.last_metric()["retraction"])
 
@@ -125,37 +130,37 @@ class DoneCheck(unittest.TestCase):
         self.assertEqual(self.run_hook("★ フック: 訂正への返事に「しかし」「ただし」があれば差し戻します。docs/x.md に書きました。", user="反抗するな。指示通り動け")[0], 0)
 
     def test_pushback_without_correction_passes(self):
-        self.assertEqual(self.run_hook("❕ 比較: A は速い。ただし B は小さい。docs/x.md に表があります。", user="A と B を比べて")[0], 0)
+        self.assertEqual(self.run_hook("🔵 比較: A は速い。ただし B は小さい。docs/x.md に表があります。", user="A と B を比べて")[0], 0)
 
     # 指示の数
     def test_two_directives_without_marks_are_blocked(self):
-        code, err = self.run_hook("❕ 1つ目は見ました。", user="テストを足して スキルも配って")
+        code, err = self.run_hook("🔵 1つ目は見ました。", user="テストを足して スキルも配って")
         self.assertEqual(code, 2)
         self.assertIn("指示が 2 個", err)
 
     def test_two_directives_with_marks_pass(self):
         self.assertEqual(self.run_hook("★ テスト: 足しました。tests/a.py\n↩ 配布: 配りました。https://example.invalid/pull/2",
                                        user="テストを足して スキルも配って", tools=("Edit", "Bash"), results=(" * [new branch] x -> x",))[0], 0)
-        self.assertEqual(self.run_hook("❕ テストは足しました（tests/a.py）。配布はやっていない。", user="テストを足して スキルも配って")[0], 0)
+        self.assertEqual(self.run_hook("🔵 テストは足しました（tests/a.py）。配布はやっていない。", user="テストを足して スキルも配って")[0], 0)
 
     def test_plan_lines_are_counted(self):
-        self.run_hook("❕ 直して validate を通します。")
+        self.run_hook("🔵 直して validate を通します。")
         self.assertEqual(self.last_metric()["plan_lines"], 1)
 
     # 予定の行
     def test_future_plan_is_blocked(self):
-        for line in ("❕ 検査を裏で動かしています。結果が来たらマージの確認を出します。", "❕ 通ったらマージします。", "❕ あとで docs を直します。"):
+        for line in ("🔵 検査を裏で動かしています。結果が来たらマージの確認を出します。", "🔵 通ったらマージします。", "🔵 あとで docs を直します。"):
             code, err = self.run_hook(line, tools=())
             self.assertEqual(code, 2, line)
             self.assertIn("予定の行", err)
         self.assertEqual(self.last_metric()["future_plan_lines"], 1)
 
     def test_future_plan_exceptions_pass(self):
-        for line in ("❕ 検査を裏で動かしています（出力は /tmp/a.log）。",   # 今の事実
-                     "❕ 次に開くセッションから効きます。",                    # 行動ではない事実
-                     "❕ 「結果が来たらマージします」という行を止めます。",     # 引用の中
-                     "❕ `通ったら push します` は例です。",                  # コードの中
-                     "❔ 通ったらマージしてよいですか。確認の後で出します。"):    # ❔ の行
+        for line in ("🔵 検査を裏で動かしています（出力は /tmp/a.log）。",   # 今の事実
+                     "🔵 次に開くセッションから効きます。",                    # 行動ではない事実
+                     "🔵 「結果が来たらマージします」という行を止めます。",     # 引用の中
+                     "🔵 `通ったら push します` は例です。",                  # コードの中
+                     "❓ 通ったらマージしてよいですか。確認の後で出します。"):    # ❓ の行
             self.assertEqual(self.run_hook(line, tools=())[0], 0, line)
 
     def test_stop_hook_active_passes(self):
