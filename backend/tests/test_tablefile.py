@@ -91,6 +91,24 @@ def test_a_title_above_the_headers_is_skipped_in_csv():
     assert table.first_row == 4
 
 
+def test_a_duplicate_header_keeps_the_first_column_in_csv():
+    """見出し名が重複したら、detect_mapping と同じく最初の列を採用する。
+
+    以前は辞書のキー衝突で後ろの列が前の列を黙って上書きし、
+    最初の列の値がエラーもなく消えていた。
+    """
+    table = read_table("d.csv", _csv(["ホスト名,型番,ホスト名", "sw-first,C1,sw-second"]))
+    assert table.rows == [{"ホスト名": "sw-first", "型番": "C1"}]
+
+
+def test_a_duplicate_header_keeps_the_first_column_in_excel():
+    table = read_table(
+        "d.xlsx",
+        _xlsx([["ホスト名", "型番", "ホスト名"], ["sw-first", "C1", "sw-second"]]),
+    )
+    assert table.rows == [{"ホスト名": "sw-first", "型番": "C1"}]
+
+
 def test_a_one_column_file_keeps_its_first_row_as_the_header():
     table = read_table("d.csv", _csv(["ホスト名", "sw1", "sw2"]))
     assert table.headers == ["ホスト名"]

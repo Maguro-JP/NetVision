@@ -77,7 +77,13 @@ def _read_csv(content: bytes, delimiter: str | None = None) -> Table:
     rows: list[dict[str, object]] = []
     for record in records[1:]:
         row: dict[str, object] = {}
+        seen: set[str] = set()
         for index, header in enumerate(headers):
+            # 見出し名が重複した列は最初の列を採用する（detect_mapping と同じ）。
+            # そのまま辞書へ入れると、後ろの列が前の列を黙って上書きして値が消える
+            if header in seen:
+                continue
+            seen.add(header)
             # 書き出しで式よけに付けた先頭の `'` を外す（csvsafe.py）
             row[header] = csvsafe.unguard(record[index].strip()) if index < len(record) else ""
         rows.append(row)
@@ -161,9 +167,12 @@ def _read_excel(content: bytes) -> Table:
     rows: list[dict[str, object]] = []
     for record in records[1:]:
         row: dict[str, object] = {}
+        seen: set[str] = set()
         for index, header in enumerate(headers):
-            if not header:
+            # 見出し名が重複した列は最初の列を採用する（CSV 側・detect_mapping と同じ）
+            if not header or header in seen:
                 continue
+            seen.add(header)
             value = record[index] if index < len(record) else None
             # Excel の日付セルは datetime で返るので、日付として扱えるようそのまま渡す
             row[header] = value if isinstance(value, (datetime, date)) else _clean(value)
