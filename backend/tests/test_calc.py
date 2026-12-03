@@ -152,6 +152,25 @@ class TestFromLedger:
         assert found[0].total_mbps == 2000
         assert found[0].remaining_mbps == 1000
 
+    def test_a_mixed_speed_bundle_counts_the_fastest_dying(self, db_session):
+        """10G と 1G の束で 10G が落ちたら、残るのは 1G だけ。
+
+        一番遅い1本を引くと 10G 残るように見えるが、それは一番楽観的な
+        読み方で、実際に一番速い1本が落ちたときの残りではない。
+        """
+        _device(
+            db_session,
+            "core-01",
+            {"name": "TenGigabitEthernet1/0/1", "lag_group": 1, "speed": "10G"},
+            {"name": "GigabitEthernet1/0/2", "lag_group": 1, "speed": "1000"},
+        )
+        db_session.commit()
+
+        found = calc.lag_usage(db_session)
+        assert found[0].members == 2
+        assert found[0].total_mbps == 11000
+        assert found[0].remaining_mbps == 1000
+
     def test_a_bundle_without_speeds_is_not_guessed(self, db_session):
         _device(
             db_session,
