@@ -1393,7 +1393,9 @@ def _contract_would_be_added(device: Device, values: dict[str, object]) -> bool:
     provider = values.get("contract_provider")
     number = values.get("contract_number")
     for existing in device.contracts:
-        same_number = number and existing.contract_number == number
+        # 契約番号が同じでも終了日が違えば更新契約なので、番号の一致だけでは
+        # 重複にしない（番号と終了日がそろって初めて同じ契約とみなす）
+        same_number = number and existing.contract_number == number and existing.end_date == end
         same_period = existing.end_date == end and existing.provider == (provider or "不明")
         if same_number or same_period:
             return False

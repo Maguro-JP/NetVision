@@ -235,6 +235,66 @@ def test_reimport_with_contracts_does_not_query_per_row(db_session):
     assert queries["n"] < n, queries["n"]
 
 
+def test_renewed_contract_with_same_number_and_new_end_date_is_imported(db_session):
+    """契約番号が同じでも、終了日が違う更新契約は取り込む。
+
+    番号の一致だけで重複とみなすと、更新後の台帳を取り込んでも保守期限が
+    古いままになり、期限の判定が実際より早く出てしまう。完全に同じ契約の
+    再取り込みは、引き続き重複として数えない。
+    """
+    from app.models import MaintenanceContract
+    from app.services.importer import KeyField, run_import
+
+    headers = [
+        "管理ID",
+        "ホスト名",
+        "保守ベンダー",
+        "契約番号",
+        "保守開始日",
+        "保守終了日",
+    ]
+
+    def row(end: str):
+        return {
+            "管理ID": "A0001",
+            "ホスト名": "sw-0001",
+            "保守ベンダー": "Vendor",
+            "契約番号": "C-001",
+            "保守開始日": "2026/4/1",
+            "保守終了日": end,
+        }
+
+    first = run_import(
+        db_session, headers, [row("2027/3/31")], key_field=KeyField.CODE, commit=True
+    )
+    assert first.contracts_added == 1
+
+    # まったく同じ契約は重複なので増えない
+    again = run_import(
+        db_session, headers, [row("2027/3/31")], key_field=KeyField.CODE, commit=True
+    )
+    assert again.contracts_added == 0
+
+    # 番号が同じでも終了日が延びた更新契約は、プレビューでも新規として数える
+    preview = run_import(
+        db_session, headers, [row("2028/3/31")], key_field=KeyField.CODE, commit=False
+    )
+    assert preview.contracts_added == 1
+
+    renewed = run_import(
+        db_session, headers, [row("2028/3/31")], key_field=KeyField.CODE, commit=True
+    )
+    assert renewed.contracts_added == 1
+
+    ends = {
+        c.end_date
+        for c in db_session.scalars(
+            select(MaintenanceContract).where(MaintenanceContract.contract_number == "C-001")
+        )
+    }
+    assert ends == {date(2027, 3, 31), date(2028, 3, 31)}
+
+
 def test_two_sites_can_share_a_name_when_they_have_ids(db_session):
     """同じ名前の拠点が並んでいても取り込める。
 
