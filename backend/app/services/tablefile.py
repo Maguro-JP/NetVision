@@ -78,6 +78,8 @@ def _read_csv(content: bytes, delimiter: str | None = None) -> Table:
     for record in records[1:]:
         row: dict[str, object] = {}
         for index, header in enumerate(headers):
+            if header in row:
+                continue  # 同じ見出しが重なったら最初の列を採用（detect_mapping と揃える）
             # 書き出しで式よけに付けた先頭の `'` を外す（csvsafe.py）
             row[header] = csvsafe.unguard(record[index].strip()) if index < len(record) else ""
         rows.append(row)
@@ -162,8 +164,8 @@ def _read_excel(content: bytes) -> Table:
     for record in records[1:]:
         row: dict[str, object] = {}
         for index, header in enumerate(headers):
-            if not header:
-                continue
+            if not header or header in row:
+                continue  # 見出しなしと、重なった見出しの2列目以降は採らない
             value = record[index] if index < len(record) else None
             # Excel の日付セルは datetime で返るので、日付として扱えるようそのまま渡す
             row[header] = value if isinstance(value, (datetime, date)) else _clean(value)

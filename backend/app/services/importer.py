@@ -1395,7 +1395,10 @@ def _contract_would_be_added(device: Device, values: dict[str, object]) -> bool:
     for existing in device.contracts:
         same_number = number and existing.contract_number == number
         same_period = existing.end_date == end and existing.provider == (provider or "不明")
-        if same_number or same_period:
+        # 同じ契約と言えるのは、期間が同じうえで、番号が書かれているなら
+        # その番号も同じとき。番号が同じでも期間が違うのは更新契約なので、
+        # 番号の一致だけで落とすと更新が付かず、保守期限が古いままになる
+        if same_period and (not number or same_number):
             return False
     return True
 

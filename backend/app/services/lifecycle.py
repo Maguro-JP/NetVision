@@ -9,7 +9,6 @@ import enum
 from dataclasses import dataclass
 from datetime import date
 
-from app.config import settings
 from app.models import Device
 from app.services import appsettings
 
@@ -48,9 +47,10 @@ def severity_for(target: date | None, today: date | None = None) -> Severity:
         return Severity.UNKNOWN
     if remaining < 0:
         return Severity.EXPIRED
-    if remaining <= appsettings.number("critical_days", settings.critical_days):
+    critical_days, warning_days = appsettings.day_thresholds()
+    if remaining <= critical_days:
         return Severity.CRITICAL
-    if remaining <= appsettings.number("warning_days", settings.warning_days):
+    if remaining <= warning_days:
         return Severity.WARNING
     return Severity.OK
 

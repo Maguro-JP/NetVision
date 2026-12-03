@@ -429,8 +429,10 @@ def lag_usage(db: Session, rows: list[_Row] | None = None) -> list[LagUsage]:
         speeds = [speed_mbps(m.speed) for m in members]
         known = [s for s in speeds if s]
         total = sum(known) if len(known) == len(members) else None
-        slowest = min(known) if known else None
-        remaining = total - slowest if total is not None and slowest is not None else None
+        # 残る帯域は、一番速い1本が落ちた場合で数える。一番遅い1本を引くと
+        # 楽観的な値になり、10G+1G で 10G が落ちても 10G 残るように見える
+        fastest = max(known) if known else None
+        remaining = total - fastest if total is not None and fastest is not None else None
         if total is None:
             note = "速度が書いていないポートがあるので、合計は出せません（本数だけ確かです）"
         elif len(members) == 1:

@@ -235,6 +235,60 @@ def test_reimport_with_contracts_does_not_query_per_row(db_session):
     assert queries["n"] < n, queries["n"]
 
 
+def test_a_renewed_contract_with_the_same_number_is_imported(db_session):
+    """契約番号が同じでも、終了日が違うのは更新契約。取りこぼさない。
+
+    番号が一致するだけで「同じ契約」とみなすと、更新した契約が付かず、
+    保守期限が古いままになって期限の判定が実際より早く出る。
+    """
+    headers = [
+        "管理ID",
+        "ホスト名",
+        "メーカー",
+        "型番",
+        "シリアル番号",
+        "種別",
+        "状態",
+        "設置場所",
+        "保守ベンダー",
+        "契約番号",
+        "保守終了日",
+    ]
+
+    def rows(end: str):
+        return [
+            {
+                "管理ID": "A0001",
+                "ホスト名": "sw-0001",
+                "メーカー": "Cisco",
+                "型番": "C9300",
+                "シリアル番号": "SN1",
+                "種別": "スイッチ",
+                "状態": "稼働中",
+                "設置場所": "本社",
+                "保守ベンダー": "Vendor",
+                "契約番号": "C-100",
+                "保守終了日": end,
+            }
+        ]
+
+    first = run_import(db_session, headers, rows("2027/3/31"), key_field=KeyField.CODE, commit=True)
+    assert first.contracts_added == 1
+
+    renewed = run_import(
+        db_session, headers, rows("2028/3/31"), key_field=KeyField.CODE, commit=True
+    )
+    assert renewed.contracts_added == 1
+
+    device = db_session.scalars(select(Device)).one()
+    assert len(device.contracts) == 2
+
+    # 同じ番号・同じ期間の再取り込みは、重ねて付けない
+    again = run_import(db_session, headers, rows("2028/3/31"), key_field=KeyField.CODE, commit=True)
+    assert again.contracts_added == 0
+    assert len(device.contracts) == 2
+
+
 def test_two_sites_can_share_a_name_when_they_have_ids(db_session):
     """同じ名前の拠点が並んでいても取り込める。
 
