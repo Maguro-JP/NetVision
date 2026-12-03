@@ -95,6 +95,26 @@ def number(key: str, fallback: int) -> int:
     return value
 
 
+def day_thresholds() -> tuple[int, int]:
+    """期限の境目（要対応, 要計画）の日数。要対応のほうが短い順で返す。
+
+    画面の経路では順序を確かめて弾いているが、設定ファイルや環境変数から
+    逆の順で入ることもある。逆のままだと要計画の帯が消えて、境目より先まで
+    全部が要対応になる。読む側が食い違うと判定が割れるので、正す場所は
+    ここ1か所にする。
+    """
+    critical = number("critical_days", settings.critical_days)
+    warning = number("warning_days", settings.warning_days)
+    if critical > warning:
+        logger.warning(
+            "期限の境目が逆です（要対応 %d 日 > 要計画 %d 日）。大小を正して使います",
+            critical,
+            warning,
+        )
+        critical, warning = warning, critical
+    return critical, warning
+
+
 def text(key: str, fallback: str) -> str:
     """画面で決めた文字列。空や未設定なら環境変数の値。"""
     value = load().get(key)

@@ -24,7 +24,6 @@ from datetime import date, timedelta
 from sqlalchemy import Select, String, case, cast, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.config import settings
 from app.models import Device, DeviceStatus, DeviceType, Site
 from app.models.maintenance import MaintenanceContract
 from app.models.reference import ProductReference
@@ -108,17 +107,16 @@ def _enums_matching(needle: str, mapping: dict) -> list:
 
 def _rank_of(column, today: date):
     """日付1つ分の重要度を、比較しやすい数（lifecycle の rank）に直す。"""
+    critical_days, warning_days = appsettings.day_thresholds()
     return case(
         (column.is_(None), Severity.UNKNOWN.rank),
         (column < today, Severity.EXPIRED.rank),
         (
-            column
-            <= today + timedelta(days=appsettings.number("critical_days", settings.critical_days)),
+            column <= today + timedelta(days=critical_days),
             Severity.CRITICAL.rank,
         ),
         (
-            column
-            <= today + timedelta(days=appsettings.number("warning_days", settings.warning_days)),
+            column <= today + timedelta(days=warning_days),
             Severity.WARNING.rank,
         ),
         else_=Severity.OK.rank,
