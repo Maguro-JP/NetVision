@@ -54,6 +54,34 @@ def test_waiting_can_be_given_up():
     assert cancelled.status == jobs.CANCELLED
 
 
+def test_a_job_cancelled_while_running_drops_its_result():
+    """走っているあいだにやめた処理は、終わっても done にせず結果を捨てる。
+
+    advance を通らない処理（モデルの生成など）は自分から降りないので、
+    終わった時点でやめる印が付いていたら、結果を返さない。
+    """
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def work(_job):
+        started.set()
+        release.wait(5)
+        return "遅い結果"
+
+    job = jobs.start("test", work)
+    assert started.wait(5)
+    jobs.cancel(job.id)
+    release.set()
+    time.sleep(0.3)
+
+    done = jobs.get(job.id)
+    assert done is not None
+    assert done.status == jobs.CANCELLED
+    assert done.result is None
+
+
 def test_the_draft_can_be_asked_for_in_the_background(client):
     """画面からは、番号を受け取って様子を聞く形で使える。"""
     device = client.post(f"{API}/devices", json={"hostname": "qx-01", "vendor": "NEC"}).json()
