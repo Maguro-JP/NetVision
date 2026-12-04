@@ -21,7 +21,7 @@ Q = r'\\?"'
 EVENT = re.compile(r'kind=' + Q + r'(?P<kind>[a-z_]+\.[a-z_]+)' + Q + r'(?P<body>(?:(?!</event>|kind=).){0,2500}?)' + Q + r'head_sha' + Q + r':\s*' + Q + r'(?P<sha>[0-9a-f]{7,40})' + Q
                    + r'(?P<tail>.{0,300}?)' + Q + r'pr' + Q + r':\s*' + Q + r'(?P<pr>[\w.-]+/[\w.-]+#\d+)' + Q, re.S)
 CONCLUSION = re.compile(Q + r'conclusion' + Q + r':\s*' + Q + r'(?P<c>[a-z_]+)' + Q)
-FAILED = {"failure", "timed_out", "action_required", "startup_failure", "stale"}
+FAILED = {"failure", "timed_out", "action_required", "startup_failure", "stale", "cancelled"}
 DONE_KINDS = {"check_suite.completed", "workflow_run.completed"}
 PUSH = re.compile(r"\bgit\s+push\b|\bgh\s+pr\s+create\b")
 # PreToolUse のフックに止められた呼び出しの結果。is_error が付かない形でも文に出る

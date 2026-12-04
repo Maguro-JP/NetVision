@@ -108,7 +108,7 @@ git show --stat HEAD
 | マージしました | 出力に `"merged": true`・`successfully merged`・`Merged pull request`・`Merge made by`・`Fast-forward` |
 | push しました・配りました | 出力に `a..b  x -> y`・`[new branch]`・`push:`・`Everything up-to-date` |
 | コミットしました | 出力に `files changed`・`insertions(`・`[branch hash]`・行頭のハッシュ |
-| 通りました・テストが通・validate が通 | 出力に `OK`・`N passed`・`誤り 0`・`All checks passed`・`exit=0`・`検出なし`・`重大 0`・`success`。FAILED があって通った印が無ければ矛盾 |
+| 通りました・テストが通・validate が通 | 出力に `OK`・`N passed`・`誤り 0`・`All checks passed`・`exit=0`・`検出なし`・`重大 0`、または CI の結論の `success`（`"conclusion":"success"`・`check: success`・`completed success`・タブ区切り）。CI の結論は、同じ呼び出しの出力に落ちた結論（failure・cancelled・timed_out など）があれば数えない。FAILED や落ちた結論があって通った印が無ければ矛盾 |
 | 直しました・作りました・足しました・書きました | 書き込むツール（Edit・Write・MultiEdit・NotebookEdit・Bash）を呼んでいる |
 
 - ❓ が 1 ターンに 2 つ以上あれば差し戻す。質問を並べると、決める負担が人に移る
@@ -143,6 +143,9 @@ git show --stat HEAD
 PR を作る前・マージの前・main に push する前の検査は、`scripts/precheck.py` で 1 本にまとめる。テストは、そのリポジトリの
 `.claude/hooks/test.sh`（repo-bootstrap が置く台本）があればそれを流し、無ければ pytest を流す。
 差分の検査は、base との分かれ目（`git merge-base`）から後だけを見る。base の先頭と比べると、base が進んだ分を自分の変更と数えて落ちる。
+CI が流している lint は、`scripts/ci_lint.py` が `.github/workflows` の run から拾って、手元で同じ引数で流す（lint の段。ruff check や eslint、npm run lint など）。
+流さないと、手元の precheck は通るのに PR の CI が落ちる。分かれ目でも同じコマンドを流し、増えた指摘だけで落とすので、main がもともと赤くても進める。
+ツールが無ければ「飛ばした（ツールが無い）」と出し、通ったことにしない。workflow に無くても、`[tool.ruff]` か `ruff.toml` があれば `ruff check .` を流す。
 手で選んで動かすと抜けて、出したあとに間違いが分かる。precheck は、あるものだけを順に動かし、結果と HEAD を
 `~/.claude/state/pr-gate/<repo>.json` に残す。`hooks/pr_gate.py`（PreToolUse）が、その記録の無い PR の作成・マージ・main への push を止める。手順は `solo-pr-flow` の「出す前の検証」。
 検証が通れば許可は取らない。許可を取る（❓ を出して返事を待つ）のは、方針で `auto_merge` が false か `human_review_required` が true のとき、他の人が関わっているとき、Release とタグ、取り返しのつかない操作だけ。

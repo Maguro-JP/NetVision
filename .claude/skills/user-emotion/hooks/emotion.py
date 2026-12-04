@@ -66,7 +66,7 @@ def previous_prompts(path: str, n: int = 3):
                 out.append(c)
     except OSError:
         return []
-    return out[-n:]
+    return out[:-1][-n:]  # 最後の人の発言は今の一言自身。それより前だけを返す
 
 
 def repeated(prompt: str, prev: list, cue: bool = False) -> int:

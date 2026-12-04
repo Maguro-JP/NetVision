@@ -5,7 +5,9 @@
 HEAD ごとの結果を ~/.claude/state/pr-gate/<repo>.json に残す。pr_gate.py（PreToolUse）がこの記録を見て、
 通っていない HEAD の PR の作成と main への push を止める。
 
-動かすもの（あるものだけ）: コミットメッセージの ID・URL・メールの検査、git diff --check、./scripts/validate.sh、.claude/skills/*/scripts/test_*.py、
+動かすもの（あるものだけ）: コミットメッセージの ID・URL・メールの検査、git diff --check、
+CI と同じ lint（ci_lint.py。.github/workflows の run にある ruff check・eslint・npm run lint などを同じ引数で流し、分かれ目から増えた指摘で落とす。
+ツールが無ければ「飛ばした」と出し、通ったことにしない）、./scripts/validate.sh、.claude/skills/*/scripts/test_*.py、
 .claude/hooks/test.sh（リポジトリ自身のテストの台本。無ければ pytest）、
 ja-proofread・content-audit・secret-leak-check・user-terms・ui-design・readme・knowledge の差分（base との分かれ目から。user-terms と ui-design と readme と knowledge は注意で、落とさない）、
 code-check の crash・vuln・info の差分（バグやクラッシュ・不具合や脆弱性・情報の扱いや漏洩。重大で落とす）、
@@ -80,6 +82,11 @@ def main() -> int:
         print("git のリポジトリではない"); return 1
     since = fork_point(base)  # 差分の検査には、base の先頭ではなく、分かれ目を渡す
     steps = [("git diff --check", f"git diff --check {since}")]
+    ci_lint = Path(__file__).resolve().parent / "ci_lint.py"
+    if ci_lint.exists():
+        # CI が流している lint を同じ引数で流す。流さないと、手元の precheck は通るのに PR の CI が落ちる（B-026）。
+        # 分かれ目から増えた指摘だけで落とすので、main がもともと赤くても進める。lint は速いので前に置く
+        steps.append(("lint", [sys.executable, str(ci_lint), "--diff", since]))
     if Path("scripts/validate.sh").exists():
         steps.append(("validate", "./scripts/validate.sh"))
     for t in sorted(glob.glob(".claude/skills/*/scripts/test_*.py")):

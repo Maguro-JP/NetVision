@@ -34,10 +34,44 @@ LONG = re.compile(
 PREFIX = re.compile(r"^(?:cd\s+\S+\s*(?:&&|;)\s*|[A-Za-z_][A-Za-z0-9_]*=\S*\s+|time\s+|nohup\s+)+")
 SPLIT = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")
 
+# heredoc（<<'EOF' から EOF の行まで）。1 は <<'EOF' から行の終わりまで、2 は EOF を囲む引用符、3 は EOF の語
+HEREDOC = re.compile(r"((?<!<)<<-?[ \t]*(['\"]?)\\?(\w+)\2[^\n]*)\n.*?^[ \t]*\3[ \t]*$", re.DOTALL | re.MULTILINE)
+# 区切る前に見る字の並び: エスケープ、コメント、"…"（改行をまたぐ）、'…'
+TOKEN = re.compile(r"\\.|(?:(?<=[\s;&|(])|^)#[^\n]*|\"(?:[^\"\\]|\\.)*\"|'[^']*'", re.DOTALL | re.MULTILINE)
+QUOTED_LINE = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
+SH = r"(?:\S*/)?(?:ba|z|da|k)?sh"  # bash、sh、zsh、/bin/bash
+FEEDS_SHELL = re.compile(r"(?:^|[\s;&|(])(?:" + SH + r"|ssh)(?=$|[\s;&|)<>])")  # bash <<EOF、cat <<EOF | sh、ssh host <<EOF
+RUNS_QUOTED = re.compile(r"(?:^|[\s;&|(])(?:" + SH + r"(?:\s+-\S+)*(?:\s+-[A-Za-z]*c[A-Za-z]*\s+|\s*<<<\s*)|eval\s+|ssh(?:\s+\S+)+\s+)$")
+
+
+def command_part(cmd: str) -> str:
+    """区切る前のコマンド。heredoc の中身は外し、引用の中の区切り（改行、セミコロン、&&、|）は空白にする。
+    コミットメッセージや PR の本文の行頭の語（pytest など）を、前面の長いコマンドとみなさないため（B-020）。
+    シェルが動かす中身（bash や ssh に渡す heredoc、bash -c・eval・ssh・bash <<< の引用）は、コマンドとして区切って見る。
+    $( ) や ` を含む "…" と、<<EOF（引用符なし）で $( ) や ` を含む heredoc は、中でコマンドが動くので今までどおり区切る（判定を弱めない）。"""
+
+    def body(m):
+        line = m.string[m.string.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(1)
+        if FEEDS_SHELL.search(QUOTED_LINE.sub("", line)) or (not m.group(2) and re.search(r"\$\(|`", m.group(0))):
+            return m.group(0)
+        return m.group(1)
+
+    def token(m):
+        t = m.group(0)
+        if t[0] == "#":
+            return ""
+        if t[0] in "'\"" and RUNS_QUOTED.search(m.string[max(0, m.start() - 200):m.start()]):
+            return "\n" + command_part(t[1:-1]) + "\n"
+        if t[0] == '"' and re.search(r"\$\(|`", t):
+            return t
+        return re.sub(r"[;&|\n]", " ", t)
+
+    return TOKEN.sub(token, HEREDOC.sub(body, cmd))
+
 
 def long_segments(cmd: str):
     out = []
-    for seg in SPLIT.split(cmd or ""):
+    for seg in SPLIT.split(command_part(cmd or "")):
         s = PREFIX.sub("", seg.strip())
         s = re.sub(r"^(?:do|then|else)\s+", "", s)  # for … ; do <コマンド>; done の中も見る
         if LONG.search(s):

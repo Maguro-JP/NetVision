@@ -64,6 +64,26 @@ def sev_assert(lines, i, m):
     return "注意" if re.search(r"\b(request|input|argv|args|param|user|data|body|query|form|payload)\b", lines[i]) else None
 
 
+def sev_yaml_load(lines, i, m):
+    # 先読みの正規表現では、引数の中の入れ子（fetch() 等）の ) で止まって後ろの SafeLoader を見失う。
+    # 対応する ) まで括弧の釣り合いで引数を読み、その中に安全な Loader があるかで決める
+    depth, args = 0, []
+    for j in range(i, len(lines)):
+        text = lines[j][m.end() - 1:] if j == i else lines[j]
+        for ch in text:
+            if ch == "(":
+                depth += 1
+                if depth == 1:
+                    continue
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return None if re.search(r"\b(SafeLoader|CSafeLoader|BaseLoader)\b", "".join(args)) else "重大"
+            if depth >= 1:
+                args.append(ch)
+    return "重大"
+
+
 PATTERNS = [
     ("V01", PY, r"\b(eval|exec)" + NONLIT, "重大", "eval/exec に文字列でない物を渡している（任意のコードの実行。B307/B102）", "ast.literal_eval か、許す値の表に置き換える"),
     ("V01", JS, r"\b(eval" + NONLIT + r"|new\s+Function\s*\()", "重大", "eval/new Function（任意のコードの実行。OWASP A03）", "JSON.parse か、許す値の表に置き換える"),
@@ -71,7 +91,7 @@ PATTERNS = [
     ("V02", PY, r"\bos\.(system|popen)\(", sev_shell_py, "os.system/os.popen に組み立てた文字列を渡している（コマンドの注入。B605）", "subprocess.run に配列で渡す"),
     ("V02", JS, r"\b(exec|execSync)\s*\(\s*(?![\"'])", sev_shell_js, "child_process.exec に組み立てた文字列を渡している（コマンドの注入。OWASP A03）", "execFile か spawn に配列で渡す"),
     ("V03", PY, r"\b(pickle|cPickle|dill|shelve)\.(load|loads)\(|\bmarshal\.loads?\(", "重大", "pickle/marshal の読み込み（細工したデータでコードが動く。B301/B302）", "json か、署名を検証した上で読む"),
-    ("V04", PY, r"\byaml\.load\((?![^)]*(SafeLoader|CSafeLoader|BaseLoader))", "重大", "yaml.load に Loader の指定が無い（任意のオブジェクトの生成。B506）", "yaml.safe_load にする"),
+    ("V04", PY, r"\byaml\.load\(", sev_yaml_load, "yaml.load に Loader の指定が無い（任意のオブジェクトの生成。B506）", "yaml.safe_load にする"),
     ("V05", ALL, r"verify\s*=\s*False|_create_unverified_context|CERT_NONE|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[\"']?0|rejectUnauthorized\s*:\s*false|\bcurl\b[^\n]*(\s-k\b|--insecure)|\bwget\b[^\n]*--no-check-certificate|check_hostname\s*=\s*False", "重大", "TLS の検証を切っている（中間者に読まれる。B501）", "検証を戻し、自前の CA なら verify に CA の束を渡す"),
     ("V06", ALL, r"(requests\.|fetch\(|axios\.|urlopen\(|httpx\.|http\.client|\bcurl\b|\bwget\b)[^\n]*[\"'`]http://(?!(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|example\.(com|org|net)))", "注意", "http:// で外に送っている（経路で読まれる。OWASP A02）", "https:// にする"),
     ("V07", PY, r"\btempfile\.mktemp\(", "重大", "tempfile.mktemp（作る前に横取りされる。B306）", "tempfile.mkstemp か NamedTemporaryFile にする"),

@@ -19,7 +19,7 @@ from inventory import SKIP_DIRS  # noqa: E402
 
 def files(root: Path, pred):
     for p in root.rglob("*"):
-        if any(part in SKIP_DIRS for part in p.parts):
+        if any(part in SKIP_DIRS for part in p.relative_to(root).parts):
             continue
         if p.is_file() and pred(p):
             yield p

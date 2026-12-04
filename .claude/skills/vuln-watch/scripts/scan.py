@@ -201,13 +201,14 @@ def findings(rows, found, kev_map):
         if r["ecosystem"] == "GitHub Actions" and ids:
             ref = r["version"] or ""
             if not SEMVER.match(ref):
-                if FLOATING.match(ref):
+                if FLOATING.match(ref) or re.fullmatch(r"[0-9a-f]{40}", ref):
                     floating.append({"repo": r["repo"], "name": r["name"], "ref": ref, "file": r["file"], "advisories": len(ids)})
                 continue
         seen_alias = set()
         for vid in ids:
             v = osv_vuln(vid)
-            if r["ecosystem"] == "GitHub Actions" and not affected_by(v, "GitHub Actions", r["name"], SEMVER.match(r["version"]).group(0).lstrip("v")):
+            m = SEMVER.match(r["version"] or "")
+            if r["ecosystem"] == "GitHub Actions" and (m is None or not affected_by(v, "GitHub Actions", r["name"], m.group(0).lstrip("v"))):
                 continue
             aliases = set(v.get("aliases") or []) | {vid}
             if aliases & seen_alias:

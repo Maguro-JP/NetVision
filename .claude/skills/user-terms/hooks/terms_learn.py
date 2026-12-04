@@ -4,7 +4,7 @@
 対応表は私が思いついた語ではなく、ユーザーが実際に使った語から作る。
 発言ごとにカタカナ語・英数字の語・漢字の連なりを数え、~/.claude/state/user-terms/terms.json に足す。何も出さない。
 週 1 回（skill-upkeep）、--candidates で「2 回以上使われていて表に無い語」を見て、自分が別の言い方をしていれば表に足す。
-通知、フックの差し戻し、長い貼り付けは発言ではないので数えない。
+通知、フックの差し戻し、システムの知らせ（再起動、催促、ほかのセッション、別のエージェントの報告）、長い貼り付けは発言ではないので数えない。
 
 使い方:
   terms_learn.py                      フックとして（標準入力の JSON の prompt を数える）
@@ -24,7 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from terms import clean_lines, load_table  # noqa: E402
 
 SYSTEMISH = re.compile(r"^\s*<|wake reason|task-notification|SYSTEM NOTIFICATION|system-reminder|This session is being continued"
-                       r"|hook feedback|hook success|<command-name>|Caveat:")
+                       r"|hook feedback|hook success|<command-name>|Caveat:"
+                       r"|^\s*The user hasn.t heard from you in a while|^\s*This session.s worker process was restarted"
+                       r"|^\s*Another Claude session sent a message|^\s*\[Subagent hand-back\]")
 WORD = re.compile(r"[ァ-ヴー]{2,}|[A-Za-z][A-Za-z0-9_-]{1,}|[一-龥]{2,}")
 MAX_LEN = 1500
 KEEP = 3000

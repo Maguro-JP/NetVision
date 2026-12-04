@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "hooks"))
-from emotion import classify, repeated  # noqa: E402
+from emotion import classify, previous_prompts, repeated  # noqa: E402
 
 HOOK = HERE.parent / "hooks" / "emotion.py"
 
@@ -66,7 +66,7 @@ class Emotion(unittest.TestCase):
                     {"type": "user", "message": {"content": "PR #94 をマージしろって言ってんじゃん"}}]
             t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
             out = run("PR #94 をマージしろって言ってんじゃん", transcript=str(t), state=d)[1]
-            self.assertIn("同じ指示が", out)
+            self.assertIn("同じ指示が 2 回目", out)  # transcript の最後は今の一言自身。それを数えると 3 回目になる
 
     def test_system_notices_are_not_the_user(self):
         # 実際の記録にあった、システムの知らせ 3 種。人の発言ではない。同じ文が何度も来るので、人の発言と数えると「同じ指示が 3 回目」と差し込む
@@ -77,6 +77,7 @@ class Emotion(unittest.TestCase):
             t = Path(d) / "t.jsonl"
             rows = [{"type": "user", "message": {"content": "Ciel の PR #94 をマージして配って"}}]
             rows += [{"type": "user", "message": {"content": n}} for n in notices for _ in range(2)]
+            rows.append({"type": "user", "message": {"content": "PR #94 をマージしろ"}})  # transcript の最後は今の一言自身
             t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
             state = Path(d) / "state"
             for n in notices:
@@ -89,6 +90,31 @@ class Emotion(unittest.TestCase):
             self.assertEqual([r["repeated"] for r in rows], [2])
             # 人が同じ語を使った発言は、これまでどおり人の発言
             self.assertIn("感情: 急かし", run("まだ? The user hasn't heard の文ばかり出る", state=str(state))[1])
+
+
+    def test_previous_prompts_excludes_latest(self):
+        # docstring どおり「最後の人の発言より前」を返す。transcript の最後は今の一言自身なので、それを数えると初回が 2 回目になる
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "t.jsonl"
+            rows = [{"type": "user", "message": {"content": "週報を書いて"}},
+                    {"type": "user", "message": {"content": "画面を直して"}},
+                    {"type": "user", "message": {"content": "PR #94 をマージしろ"}}]
+            t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+            self.assertEqual(previous_prompts(str(t)), ["週報を書いて", "画面を直して"])
+            self.assertEqual(previous_prompts(str(t), n=1), ["画面を直して"])
+            t.write_text(json.dumps(rows[-1], ensure_ascii=False) + "\n", encoding="utf-8")
+            self.assertEqual(previous_prompts(str(t)), [])  # 今の一言しか無ければ前は無い
+
+    def test_first_instruction_is_not_a_repeat(self):
+        # 初回の指示（transcript にある人の発言は今の一言だけ）は 1 回目。2 回目と差し込まない
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "t.jsonl"
+            t.write_text(json.dumps({"type": "user", "message": {"content": "週報を書いて"}}, ensure_ascii=False) + "\n", encoding="utf-8")
+            code, out = run("週報を書いて", transcript=str(t), state=d)
+            self.assertEqual(code, 0)
+            self.assertNotIn("同じ指示が", out)
+            rows = (Path(d) / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(json.loads(rows[-1])["repeated"], 1)
 
 
 if __name__ == "__main__":

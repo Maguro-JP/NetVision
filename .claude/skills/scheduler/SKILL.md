@@ -143,7 +143,7 @@ Routine で始まったセッションは、最初に `git remote -v` を出す�
 | 名前 | cron（UTC） | プロンプト |
 |---|---|---|
 | `long-dev` | `0 0 * * *` | 形は `long-dev` の「作るもの」。始め（エージェントを立てる）→ 報告（日付で日報・週報・月報）→ まとめ（聞かずに PR とマージ）→ `auto-dev L= E=` |
-| `auto-dev 朝夕` | `0 0,9 * * *` | <owner/repo> で auto-dev E=1h を実行する。優先: <指示> |
+| `auto-dev 朝夕` | `0 0,9 * * *` | <owner/repo> で auto-dev E=1h を実行する。優先: <指示>。サイクルごとに agents.py plan の顔ぶれを Agent ツールで立て、子のセッションは増やさない |
 
 報告と開発は long-dev の1つの Routine にまとめる。4つに分けると一覧が埋まり、順番もずれる。
 

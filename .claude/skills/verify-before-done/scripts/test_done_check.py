@@ -77,6 +77,9 @@ class DoneCheck(unittest.TestCase):
         self.assertIn("マージの結果が無い", err)
         self.assertEqual(self.run_hook("★ 修正: https://example.invalid/pull/1 をマージしました。",
                                        tools=("mcp__github__merge_pull_request",), results=('{"sha":"abc","merged":true}',))[0], 0)
+        # gh api の --jq で整えた形（B-023）。merged=true はマージの結果で、merged=false は結果ではない
+        self.assertEqual(self.run_hook("✅ マージ: PR #1 をマージしました。", tools=("Bash",), results=("merged=true sha=f58fcaf",))[0], 0)
+        self.assertEqual(self.run_hook("✅ マージ: PR #1 をマージしました。", tools=("Bash",), results=("merged=false sha=f58fcaf",))[0], 2)
 
     def test_push_claim_needs_push_output(self):
         self.assertEqual(self.run_hook("🔵 配布: 8 本に配りました。", results=("ok",))[0], 2)
@@ -98,6 +101,33 @@ class DoneCheck(unittest.TestCase):
         self.assertEqual(self.run_hook("✅ 検査: scripts/x.py", results=("ok",))[0], 2)
         self.assertEqual(self.run_hook("✅ 検査: scripts/x.py", results=("Ran 7 tests\n\nOK",))[0], 0)
 
+    # gh api の check-runs を JSON か jq の文字列で出した CI の結論の success を、通った結果と数える（B-022）
+    def test_ci_success_backs_pass_claim(self):
+        for out in ('[{"conclusion":"success","name":"Vercel Preview Comments"},{"conclusion":"success","name":"check"}]',
+                    '{"conclusion":"success","name":"validate"}',
+                    '{"conclusion": "success", "name": "validate"}',
+                    "Vercel Preview Comments: success\ncheck: success",
+                    "validate completed success",
+                    "check\tsuccess"):
+            self.assertEqual(self.run_hook("🔵 Actions: PR #12 の check は通りました。", results=(out,))[0], 0, out)
+            self.assertEqual(self.run_hook("✅ Actions: PR #12 の check", results=(out,))[0], 0, out)
+        # 結論は呼び出しごとに見る。落ちたあとに流し直した呼び出しが全部 success なら、前の失敗に打ち消されない
+        self.assertEqual(self.run_hook("🔵 Actions: 流し直した PR #12 の check は通りました。",
+                                       results=('[{"conclusion":"failure","name":"check"}]', '[{"conclusion":"success","name":"check"}]'))[0], 0)
+
+    # 落ちた結論を含む CI の出力と、値ではない success は、通った結果と数えない（B-022 の直しで判定を弱めない）
+    def test_ci_failure_is_not_counted_as_pass(self):
+        claim = "🔵 Actions: PR #12 の check は通りました。"
+        for out in ('[{"conclusion":"failure","name":"check"}]',
+                    '[{"conclusion":"success","name":"Vercel Preview Comments"},{"conclusion":"failure","name":"check"}]',
+                    "Vercel Preview Comments: success\ncheck: cancelled",
+                    "validate completed timed_out"):
+            code, err = self.run_hook(claim, results=(out,))
+            self.assertEqual(code, 2, out)
+            self.assertIn("FAILED や誤りがあるのに", err, out)
+        for out in ('{"success": false, "errors": ["x"]}', '[{"conclusion":null,"status":"in_progress","name":"check"}]'):
+            self.assertEqual(self.run_hook(claim, results=(out,))[0], 2, out)
+
     def test_look_claim_needs_a_tool_call(self):
         code, err = self.run_hook("🔵 通知: 11 件を読みました。", tools=(), results=())
         self.assertEqual(code, 2)
@@ -116,6 +146,29 @@ class DoneCheck(unittest.TestCase):
         code, _ = self.run_hook("🔵 前の返答は間違えていました。マージはまだです。", tools=(), results=())
         self.assertEqual(code, 0)
         self.assertTrue(self.last_metric()["retraction"])
+
+    # 通知は人の発言ではない
+    def run_rows(self, rows):
+        t = self.dir / "t2.jsonl"
+        t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        env = dict(os.environ, DONE_CHECK_STATE=str(self.dir / "state"))
+        env.pop("DONE_CHECK_OFF", None)
+        r = subprocess.run([sys.executable, "-I", str(HOOK)],
+                           input=json.dumps({"transcript_path": str(t), "stop_hook_active": False, "session_id": "s1"}),
+                           capture_output=True, text=True, env=env)
+        return r.returncode, r.stderr
+
+    def test_notification_does_not_reset_the_turn(self):
+        # ツールの出力（証拠）のあとに通知が挟まっても、ターンは切れず、通知の文が人の訂正にもならない
+        rows = [
+            {"type": "user", "message": {"content": "直して"}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": "Ran 7 tests\n\nOK"}]}},
+            {"type": "user", "message": {"content": "<task-notification>違う、全部やり直して</task-notification>"}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "❕ テストが通りました。scripts/x.py"}]}},
+        ]
+        code, err = self.run_rows(rows)
+        self.assertEqual(code, 0, err)
 
     # 訂正への返事
     def test_pushback_after_correction_is_blocked(self):
