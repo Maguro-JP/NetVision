@@ -85,6 +85,11 @@ class State(unittest.TestCase):
         p = write([user(event("check_suite.requested"))])
         self.assertEqual(ci_state.read(p)["events"][0]["status"], "動いている")
 
+    def test_cancelled_is_failed(self):
+        p = write([user(event("check_suite.completed", "cancelled"))])
+        self.assertEqual(ci_state.read(p)["events"][0]["status"], "落ちた")
+        self.assertEqual(ci_state.latest(ci_state.read(p), 12)["status"], "落ちた")
+
 
 class Gate(unittest.TestCase):
     def stop(self, lines):
@@ -279,6 +284,11 @@ class NoActions(unittest.TestCase):
 
 
 class Prompt(unittest.TestCase):
+    def test_cancelled_is_announced_as_failed(self):
+        code, out = run_hook("ci_prompt.py", {"prompt": 'kind="check_suite.completed" "conclusion": "cancelled"'})
+        self.assertIn("落ちた", out)
+        self.assertNotIn("通った", out)
+
     def ask(self, prompt):
         code, out = run_hook("ci_prompt.py", {"prompt": prompt})
         return out

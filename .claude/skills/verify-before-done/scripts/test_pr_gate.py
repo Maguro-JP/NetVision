@@ -37,12 +37,14 @@ class PrGate(unittest.TestCase):
         (self.state / f"{repo}.json").write_text(json.dumps(
             {"repo": repo, "sha": sha, "ok": ok, "ts": int(time.time()) - age, "steps": [{"name": "validate", "ok": ok}]}), encoding="utf-8")
 
-    def run_hook(self, rows, tool, inp, off=False, cwd=None):
+    def run_hook(self, rows, tool, inp, off=False, cwd=None, extra_env=None):
         self.t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
         env = dict(os.environ, PR_GATE_STATE=str(self.state))
         env.pop("PR_GATE_OFF", None)
         if off:
             env["PR_GATE_OFF"] = "1"
+        if extra_env:
+            env.update(extra_env)
         r = subprocess.run([sys.executable, "-I", str(HOOK)],
                            input=json.dumps({"tool_name": tool, "tool_input": inp, "transcript_path": str(self.t), "cwd": cwd or str(self.dir)}),
                            capture_output=True, text=True, env=env)
@@ -94,6 +96,12 @@ class PrGate(unittest.TestCase):
         self.assertIn("落ちた検査", self.run_hook(self.ASKED + [user("はい")], *self.CREATE)[1])
         self.stamp(age=99999)
         self.assertIn("古い", self.run_hook(self.ASKED + [user("はい")], *self.CREATE)[1])
+
+    def test_bad_max_age_env_falls_back(self):
+        # PR_GATE_MAX_AGE が数でなくても、フックが落ちずに既定の 7200 で判定する
+        self.stamp()
+        code, err = self.run_hook(self.ASKED + [user("はい")], *self.CREATE, extra_env={"PR_GATE_MAX_AGE": "abc"})
+        self.assertEqual(code, 0, err)
 
     def test_merge_needs_reply_only(self):
         rows = [user("直して"), assistant("❓ 確認: Ciel の PR #12 をマージします。進めてよいですか。")]

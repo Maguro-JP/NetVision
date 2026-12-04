@@ -41,6 +41,25 @@ class BackgroundFirst(unittest.TestCase):
         self.assertEqual(long_segments("python3 -I .claude/skills/secret-leak-check/scripts/scan.py --diff"), [])  # 速い scan.py は止めない
         self.assertTrue(long_segments("python3 -I .claude/skills/vuln-watch/scripts/scan.py --inventory i.json"))
 
+    def test_text_in_heredoc_and_quotes_is_not_a_command(self):
+        # コミットメッセージや PR の本文の中の語は、改行やセミコロンのすぐあとにあってもコマンドではない（B-020）
+        msg = "git commit -q -F - <<'EOF'\nFIX x: y\n\npytest は 511 passed / 4 skipped、ruff は All checks passed! を手元で確かめました。\nEOF\ngit show --stat HEAD"
+        self.assertEqual(long_segments(msg), [])
+        self.assertEqual(long_segments('gh api repos/o/r/issues/1/comments -f body="結果です。\npytest は 511 passed でした。"'), [])
+        self.assertEqual(long_segments('git commit -m "直した; pytest は通った" && git push'), [])
+        self.assertEqual(run("Bash", {"command": msg})[0], 0)
+
+    def test_real_long_commands_still_stop(self):
+        # 文章を外す直しで、本物の長いコマンドの止めを弱めていない（heredoc のあと、引用したパス、シェルに渡す引用と heredoc、$( ) の中、コメントのあと）
+        for cmd in ["git commit -q -F - <<'EOF'\nmake の説明\nEOF\npython3 -m pytest -q",
+                    'python3 -I "$R/.claude/skills/verify-before-done/scripts/precheck.py"',
+                    'bash -c "cd /r && python3 -m pytest -q"',
+                    "bash <<'EOF'\npython3 -m pytest -q\nEOF",
+                    'bash <<< "cd /r && python3 -m pytest -q"',
+                    'x="$(cd /r && python3 -m pytest -q)"',
+                    "# it's the suite\npython3 -m pytest -q\necho 'done'"]:
+            self.assertTrue(long_segments(cmd), cmd)
+
     def test_foreground_long_is_blocked_and_background_passes(self):
         code, _, err = run("Bash", {"command": "./scripts/validate.sh", "run_in_background": False})
         self.assertEqual(code, 2)

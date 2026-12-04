@@ -6,8 +6,8 @@
 根拠は自分の文ではなく、このターンのツールの出力（tool_result）と呼んだツールの名前から取る。
 自分の文に書いた URL やハッシュは、書けば通ってしまうので根拠にしない。
 完了の語ごとに要る出力を決める。マージした→マージの結果、push した→push の出力、コミットした→コミットの出力、
-通った→OK や passed や誤り 0、直した・作った→書き込むツールの呼び出し、見た・確認した→ツールの呼び出し。
-ツールの出力に FAILED があるのに「通った」と書いた返答も差し戻す。
+通った→OK や passed や誤り 0 や CI の結論の success、直した・作った→書き込むツールの呼び出し、見た・確認した→ツールの呼び出し。
+ツールの出力に FAILED や CI の failure があるのに「通った」と書いた返答も差し戻す。
 「確かめていない」「やっていない」「見ていない」と書いてあれば通す。正直に書く方が良い。
 撤回（「間違えていました」）は差し戻さずに数だけ残す。正直に言い直すのを止めない。
 ❓ が 1 ターンに 2 つ以上、訂正への返事に反論の形、指示が 2 つ以上あるのに ★ も ↩ も無い返事、も差し戻す。
@@ -41,31 +41,38 @@ HONEST = re.compile(r"確かめていない|確認していない|未確認|未�
 # 撤回。差し戻さずに数える
 RETRACTION = re.compile(r"間違えていました|間違っていました|誤りでした|誤っていました|訂正します|できていませんでした|出来ていませんでした|見ていませんでした|実際は(?:違|そうでは|まだ)")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"}
-PASS_OUT = re.compile(r"\bOK\b|\d+ passed|誤り 0|All checks passed|exit=0|検出なし|重大 0|:success|succeeded|\bPASS\b")
-FAIL_OUT = re.compile(r"\bFAILED\b|Traceback \(most recent|誤り [1-9]|重大 [1-9]|exit=[1-9]|:failure\b|\bFAIL\b")
-# (名前, 完了の語, 要る根拠（呼んだツールの集合, 出力）→真偽, 差し戻しの文)
+PASS_OUT = re.compile(r"\bOK\b|\d+ passed|誤り 0|All checks passed|exit=0|検出なし|重大 0|succeeded|\bPASS\b")
+FAIL_OUT = re.compile(r"\bFAILED\b|Traceback \(most recent|誤り [1-9]|重大 [1-9]|exit=[1-9]|\bFAIL\b")
+# CI の結論。gh api の check-runs や runs を、JSON（"conclusion":"success"）か jq の文字列（check: success、
+# validate completed success、タブ区切り）で出した形。値の位置にある語だけを数える。
+# "success": false のようなキーと、ワークフローの式の success() は結論ではないので数えない。
+# 落ちた結論の語は actions-watch の ci_state.py と同じにする
+CI_VALUE = r'(?:[:=]\s*"?|\bcompleted[ \t]+|\t)(?:%s)"?(?![\w(-]|\s*[:=])'
+CI_PASS = re.compile(CI_VALUE % "success")
+CI_FAIL = re.compile(CI_VALUE % "failure|cancelled|timed_out|action_required|startup_failure|stale")
+# (名前, 完了の語, 要る根拠（呼んだツールの集合, 出力, 通った結果があるか）→真偽, 差し戻しの文)
 BACKED = [
     ("look", re.compile(r"(?<!と)読みました|見ました|確認しました|調べました|確かめました|目を通しました|見終えました|読み終えました"),
-     lambda tools, out: bool(tools),
+     lambda tools, out, green: bool(tools),
      "見た・確認した・調べたと書いているが、このターンでツールを 1 つも呼んでいない"),
     ("merge", re.compile(r"マージ(?:しました|できました|済みです|が済みました|しています|されました)"),
-     lambda tools, out: bool(re.search(r'"merged":\s*true|successfully merged|Merged pull request|Merge made by|Fast-forward', out)),
+     lambda tools, out, green: bool(re.search(r'"merged"\s*:\s*true|\bmerged\s*=\s*true\b|successfully merged|Merged pull request|Merge made by|Fast-forward', out)),
      "マージしたと書いているが、ツールの出力にマージの結果が無い"),
     ("push", re.compile(r"push\s*(?:しました|できました|済みです|しています)|プッシュしました|配りました|配布しました|配れました|配り終えました"),
-     lambda tools, out: bool(re.search(r"\S+\s*->\s*\S+|\[new branch\]|push:\s|Everything up-to-date|Branch .* set up to track", out)),
+     lambda tools, out, green: bool(re.search(r"\S+\s*->\s*\S+|\[new branch\]|push:\s|Everything up-to-date|Branch .* set up to track", out)),
      "push した・配ったと書いているが、ツールの出力に push の結果が無い"),
     ("commit", re.compile(r"コミット(?:しました|できました|済みです|しています)"),
-     lambda tools, out: bool(re.search(r"files? changed|insertions?\(|\[[^\]\n]+ [0-9a-f]{7,}\]|^[0-9a-f]{7,40}\b", out, re.M)),
+     lambda tools, out, green: bool(re.search(r"files? changed|insertions?\(|\[[^\]\n]+ [0-9a-f]{7,}\]|^[0-9a-f]{7,40}\b", out, re.M)),
      "コミットしたと書いているが、ツールの出力にコミットの結果が無い"),
     ("test", re.compile(r"テスト(?:が|は|も)?(?:\s*\d+\s*件)?(?:が|も)?\s*通|通りました|通っています|validate\s*(?:が|も)?\s*通|検査(?:が|を|も)?\s*通|全部通|緑です|green です"),
-     lambda tools, out: bool(PASS_OUT.search(out)),
+     lambda tools, out, green: green,
      "通ったと書いているが、ツールの出力に通った結果（OK、passed、誤り 0、success）が無い"),
     # ✅ の印は、言葉が無くても「通った・終わった」の主張になる。印だけで出来たように見せないため、出力を求める
     ("passmark", re.compile(r"^\s*✅", re.M),
-     lambda tools, out: bool(PASS_OUT.search(out) or re.search(r'"merged":\s*true|successfully merged|\S+\s*->\s*\S+|files? changed', out)),
+     lambda tools, out, green: green or bool(re.search(r'"merged"\s*:\s*true|\bmerged\s*=\s*true\b|successfully merged|\S+\s*->\s*\S+|files? changed', out)),
      "✅ の行があるが、ツールの出力に通った・終わった結果（OK、passed、誤り 0、success、マージや push の結果）が無い"),
     ("edit", re.compile(r"直しました|作りました|足しました|書きました|消しました|入れました|変えました|更新しました|登録しました|設定しました|置きました|直せました"),
-     lambda tools, out: bool(tools & EDIT_TOOLS),
+     lambda tools, out, green: bool(tools & EDIT_TOOLS),
      "直した・作った・足したと書いているが、このターンで書き込むツール（Edit、Write、Bash）を呼んでいない"),
 ]
 MARKS = "★⭐↩⏎❕❗🔵✅❌🟡❔❓"
@@ -103,8 +110,31 @@ def result_text(c) -> str:
     return "\n".join(parts)
 
 
+NOT_HUMAN = re.compile(r"^\s*(?:Stop hook feedback|\[SYSTEM NOTIFICATION|<task-notification>|\[escaped: system-reminder>|<wake reason=)")
+
+
+def recent(outs: list, limit: int = OUT_LIMIT) -> list:
+    """後ろから合わせて limit 文字までのツールの出力。はみ出す 1 件は後ろを残して切り、呼び出しの区切りは残す。"""
+    kept = []
+    for o in reversed(outs):
+        if limit <= 0:
+            break
+        kept.append(o[-limit:])
+        limit -= len(o) + 1
+    return kept[::-1]
+
+
+def passed(outs: list) -> bool:
+    """ツールの出力に、通った結果があるか。
+
+    CI の結論の success は、同じ呼び出しの出力に落ちた結論が無いときだけ数える。一部が落ちた一覧を、通ったと読まないため。
+    呼び出しごとに見るのは、落ちたあとに流し直した呼び出しの success を、前の呼び出しの失敗で打ち消さないため。
+    """
+    return any(PASS_OUT.search(o) or (CI_PASS.search(o) and not CI_FAIL.search(o)) for o in outs)
+
+
 def this_turn(path: str):
-    """(自分の文, 人の発言, 呼んだツールの名前, ツールの出力)。最後の人の発言から後だけ。"""
+    """(自分の文, 人の発言, 呼んだツールの名前, ツールの出力の並び)。最後の人の発言から後だけ。"""
     texts, user, tools, outs = [], "", set(), []
     for line in open(path, encoding="utf-8", errors="replace"):
         try:
@@ -114,6 +144,8 @@ def this_turn(path: str):
         c = e.get("message", {}).get("content", [])
         if e.get("type") == "user":
             if isinstance(c, str) or not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
+                if NOT_HUMAN.search(text_of(c)):
+                    continue  # 通知や差し戻しは人の発言ではない。ターンの始まりに数えず、証拠も消さない
                 texts, tools, outs = [], set(), []
                 user = text_of(c)
             else:
@@ -128,8 +160,7 @@ def this_turn(path: str):
         t = text_of(c)
         if t.strip():
             texts.append(t)
-    out = "\n".join(outs)
-    return texts, user, tools, out[-OUT_LIMIT:]
+    return texts, user, tools, recent(outs)
 
 
 def record(session_id: str, row: dict) -> None:
@@ -179,11 +210,13 @@ def main() -> int:
     if not path or not os.path.isfile(path):
         return 0
     try:
-        texts, user, tools, out = this_turn(path)
+        texts, user, tools, outs = this_turn(path)
     except OSError:
         return 0
     if not texts:
         return 0
+    out = "\n".join(outs)
+    green = passed(outs)
     text = "\n".join(texts)
     said = strip_quotes(text)
     lines = [l.strip() for l in text.splitlines() if l.strip()]
@@ -202,8 +235,8 @@ def main() -> int:
     uncovered = directives >= 2 and marked == 0 and not UNDONE.search(text)
     pushback = [l for l in lines if PUSHBACK.search(strip_quotes(l)) and "権限" not in l] if corrected else []
     # 完了の語を、このターンのツールの出力と照合する
-    unbacked = [] if honest else [(name, msg) for name, pat, ok, msg in BACKED if pat.search(said) and not ok(tools, out)]
-    contradiction = bool(BACKED[4][1].search(said)) and bool(FAIL_OUT.search(out)) and not PASS_OUT.search(out) and not honest
+    unbacked = [] if honest else [(name, msg) for name, pat, ok, msg in BACKED if pat.search(said) and not ok(tools, out, green)]
+    contradiction = bool(BACKED[4][1].search(said)) and bool(FAIL_OUT.search(out) or CI_FAIL.search(out)) and not green and not honest
     retraction = bool(RETRACTION.search(said))
     record(d.get("session_id", ""), {"lines": len(lines), "questions": questions, "outside_marks": outside,
                                      "claim": claim, "claim_without_evidence": bare, "corrected": corrected, "pushback": len(pushback),

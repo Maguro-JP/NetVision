@@ -12,6 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import bump  # noqa: E402
 import scan  # noqa: E402
 from inventory import inventory, spec_version  # noqa: E402
 
@@ -36,6 +37,15 @@ def make_repo(root: Path):
 
 
 class Inventory(unittest.TestCase):
+    def test_docker_image_name_is_the_last_segment(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "app"
+            (repo / ".git").mkdir(parents=True)
+            (repo / "Dockerfile").write_text("FROM ghcr.io/owner/myimage:1.2.3\nFROM localhost:5000/team/app:2.0\n", encoding="utf-8")
+            by = {(r["ecosystem"], r["name"]): r for r in inventory([d])}
+            self.assertEqual(by[("Docker", "myimage")]["version"], "1.2.3")
+            self.assertEqual(by[("Docker", "app")]["version"], "2.0")
+
     def test_parses_each_manifest_and_skips_node_modules(self):
         with tempfile.TemporaryDirectory() as d:
             rows = inventory([d])
@@ -81,6 +91,21 @@ class Scan(unittest.TestCase):
         v = {"affected": [{"package": {"ecosystem": "PyPI", "name": "requests"}, "ranges": [{"events": [{"introduced": "0"}, {"fixed": "2.20.0"}]}, {"events": [{"introduced": "2.3.0"}, {"fixed": "2.31.0"}]}]}]}
         self.assertEqual(scan.fixed_version(v, "PyPI", "requests", "2.25.0"), "2.31.0")
         self.assertIsNone(scan.fixed_version(v, "npm", "requests", "2.25.0"))
+
+    def test_sha_pinned_action_is_reported_as_floating(self):
+        # SHA 固定は版が特定できないので所見にせず floating に返す（黙って落とさない）
+        sha = "abcdef0123456789abcdef0123456789abcdef01"
+        row = {"repo": "app", "ecosystem": "GitHub Actions", "name": "actions/checkout",
+               "version": sha, "file": "ci.yml", "exact": True, "dev": False}
+        found = {("GitHub Actions", "actions/checkout", None): ["GHSA-0000-0000"]}
+        orig = scan.osv_vuln
+        scan.osv_vuln = lambda vid: {"id": vid, "affected": []}
+        try:
+            out, floating = scan.findings([row], found, {})
+        finally:
+            scan.osv_vuln = orig
+        self.assertEqual(out, [])
+        self.assertEqual([(f["name"], f["ref"]) for f in floating], [("actions/checkout", sha)])
 
     def test_offline_scan_uses_cache_and_reports(self):
         with tempfile.TemporaryDirectory() as d:
@@ -132,6 +157,16 @@ class Scan(unittest.TestCase):
 
 
 class Bump(unittest.TestCase):
+    def test_files_judges_skip_dirs_relative_to_root(self):
+        # ルート自体が build のような名前の配下にあっても、中のファイルは対象にする
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "build" / "proj"
+            (root / "node_modules").mkdir(parents=True)
+            (root / "requirements.txt").write_text("requests==2.25.0\n", encoding="utf-8")
+            (root / "node_modules" / "requirements.txt").write_text("evil==0.0\n", encoding="utf-8")
+            got = list(bump.files(root, lambda p: p.name == "requirements.txt"))
+            self.assertEqual(got, [root / "requirements.txt"])
+
     def test_bump_requirements_and_workflow(self):
         with tempfile.TemporaryDirectory() as d:
             repo = make_repo(Path(d))

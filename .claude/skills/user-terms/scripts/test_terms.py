@@ -112,6 +112,23 @@ class Hooks(unittest.TestCase):
         self.assertEqual(st["n"], 1)
         self.assertEqual(st["words"]["スキル"], 1)
 
+    def test_learn_skips_system_notices_in_transcript(self):
+        rows = [
+            user("This session's worker process was restarted. If your previous turn was already complete, stop."),
+            user("The user hasn't heard from you in a while. Please reply."),
+            user("Another Claude session sent a message:\n<agent-message from=\"x\">reply soon</agent-message>"),
+            user("[Subagent hand-back] The text below is the final report of a subagent. Reply soon."),
+            user("<system-reminder>reminder only</system-reminder>\nバグを直して"),
+            user("バグの直しを見て"),
+        ]
+        self.t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        self.run_learn(["--scan", str(self.t)])
+        st = json.loads((self.dir / "terms.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["n"], 2)
+        self.assertEqual(st["words"].get("バグ"), 2)
+        for w in ("worker", "restarted", "previous", "hand-back", "reply"):
+            self.assertNotIn(w, st["words"])
+
     def test_candidates_exclude_table_words(self):
         for _ in range(2):
             self.run_learn(prompt="プルリクとリポジトリとウィジェットを見て")

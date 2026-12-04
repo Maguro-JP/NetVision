@@ -26,7 +26,7 @@ def main() -> int:
     if "queued-remote-notifications" in p:
         msg = "通知が溜まっている。先に ReadNotifications を呼ぶ。Actions の完了（check_suite）があれば通ったら ✅、落ちたら ❌ で結果を 1 行、通ったら聞かずにマージ（方針で人のレビューが要るときだけ PR の番号と結果を添えて ❓）、落ちたら ci-triage（actions-watch）"
     elif re.search(r"kind=\"?(check_suite\.completed|workflow_run\.completed|check_run\.completed)", p):
-        failed = bool(re.search(r"\"conclusion\":\s*\"(failure|timed_out|action_required|startup_failure)\"", p))
+        failed = bool(re.search(r"\"conclusion\":\s*\"(failure|timed_out|action_required|startup_failure|cancelled)\"", p))
         msg = ("Actions が落ちた通知。❌ で結果を 1 行書き、ci-triage で原因を特定して直す。マージも ❓ もしない（actions-watch）" if failed else
                "Actions の完了の通知。✅ Actions: 通った を 1 行書き、聞かずにマージする（方針で人のレビューが要るときだけ、PR の番号と結果を添えて ❓）。他の返事はしない（actions-watch）")
     elif re.search(r"kind=\"?(check_suite\.(requested|rerequested)|workflow_run\.(requested|in_progress))", p):

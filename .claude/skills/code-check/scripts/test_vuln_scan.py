@@ -43,6 +43,19 @@ class Patterns(unittest.TestCase):
                          "t = secrets.token_hex(16)", "print('Enter password:')", "cur.execute('SELECT * FROM t WHERE id = ?', (uid,))"])
         self.assertEqual(vuln_scan.scan_text("a.py", src), [])
 
+    def test_yaml_load_with_nested_call_and_safe_loader_is_ok(self):
+        # 引数の中の呼び出しの ) で先読みが止まり、後ろの SafeLoader を見失って誤検出していた
+        for src in ("yaml." + "load(fetch(), Loader=SafeLoader)",
+                    "yaml." + "load(fetch(), Loader=yaml.CSafeLoader)",
+                    "yaml." + "load(open(p).read(), Loader=BaseLoader)"):
+            self.assertEqual(vuln_scan.scan_text("a.py", src), [], src)
+
+    def test_yaml_load_unsafe_still_flagged(self):
+        for src in ("yaml." + "load(fetch())",
+                    "yaml." + "load(s, Loader=FullLoader)",
+                    "yaml." + "load(s)"):
+            self.assertIn("V04", ids(vuln_scan.scan_text("a.py", src)), src)
+
     def test_js_bad(self):
         src = "\n".join(["el.inner" + "HTML = user", "ev" + "al(code)", "exec(`rm ${p}`)", "const h = { rejectUnauthorized: fal" + "se }"])
         got = ids(vuln_scan.scan_text("a.js", src))

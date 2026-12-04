@@ -101,6 +101,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/bug-first/hooks/bug_prompt.py",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/long-dev/hooks/stale_routine.py",
+            "timeout": 10
           }
         ]
       }
@@ -268,6 +273,16 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/bug-first/hooks/crash_nudge.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "ReadNotifications",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/long-dev/hooks/stale_routine.py",
             "timeout": 10
           }
         ]

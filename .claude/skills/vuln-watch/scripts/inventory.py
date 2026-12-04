@@ -169,7 +169,7 @@ def parse_dockerfile(path: Path, repo):
         image = m.group(1)
         if image.lower() == "scratch":
             continue
-        name, _, tag = image.partition(":")
+        name, _, tag = image.rsplit("/", 1)[-1].partition(":")
         out.append(row(repo, path, "Docker", name, tag or None, bool(tag and tag != "latest")))
     return out
 

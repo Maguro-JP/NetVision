@@ -147,7 +147,11 @@ def stamp_ok(repo: str, sha: str):
         return False, "記録が読めない"
     if not st.get("ok"):
         return False, "落ちた検査がある（" + "、".join(s["name"] for s in st.get("steps", []) if not s.get("ok")) + "）"
-    if time.time() - st.get("ts", 0) > int(os.environ.get("PR_GATE_MAX_AGE", "7200")):
+    try:
+        max_age = int(os.environ.get("PR_GATE_MAX_AGE", "7200"))
+    except ValueError:
+        max_age = 7200
+    if time.time() - st.get("ts", 0) > max_age:
         return False, "記録が古い"
     if sha and st.get("sha") and st["sha"] != sha:
         return False, f"記録の HEAD（{st['sha'][:7]}）が今の HEAD（{sha[:7]}）と違う"

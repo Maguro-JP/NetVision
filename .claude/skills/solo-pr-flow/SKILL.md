@@ -20,7 +20,7 @@ description: 自分のリポジトリで PR を作る前の確認から、マー
 
 PR を作る前と、マージする前と、main に直接 push する前に、次を順に行う。
 
-1. `python3 .claude/skills/verify-before-done/scripts/precheck.py` を動かす。`git diff --check`、validate、スキルのテスト、pytest、
+1. `python3 .claude/skills/verify-before-done/scripts/precheck.py` を動かす。`git diff --check`、CI と同じ lint、validate、スキルのテスト、pytest、
    proofread・content-audit・secret-leak-check の差分（base との分かれ目から）を 1 本で通し、結果を `~/.claude/state/pr-gate/<repo>.json` に残す。
    落ちたら聞かずに直して、もう一度動かす。手で選んで動かすと抜ける
 2. 今の HEAD で precheck が通っていれば、聞かずに PR を作る。main に直接コミットするリポジトリは、通ったら push する。

@@ -82,6 +82,11 @@ Ciel/.claude/skills/skill-sync/scripts/rules_sync.py <対象のパス>          
 Ciel/.claude/skills/skill-sync/scripts/rules_sync.py <対象のパス> --apply  # 書き換える
 ```
 
+先頭の語ごと書き換えた決まりは鍵が変わるので、そのままでは対象に古い行が残り、新しい行が末尾に足されて、
+逆の決まりが 2 つ並ぶ（古い行に従ったセッションが、直したはずの動きを続ける）。古い鍵と新しい鍵の対応を
+`references/retired-rules.txt` に 1 行書けば、古い行は新しい行に替わり、新しい行が既にあれば古い行が消える。
+Ciel の決まりの先頭の語を変えたら、同じ PR でこのファイルに足す（`test_rules_sync.py` が Ciel の履歴と突き合わせて、足し忘れを落とす）。
+
 一部だけなら `--only auto-dev,ci-triage`。
 
 `lessons/LESSONS.md` だけは上書きしない。そのリポジトリで起きた失敗の記録なので、
