@@ -32,7 +32,7 @@ description: 不具合やバグの直しを、確実にそしてスピードで�
 3. Agent ツールで 1 件に 1 本を立てます。全部を 1 回の返答に並べ、同時に立てます
 
    ```
-   Agent(description="担当 B-003", prompt=<その行の prompt>, run_in_background=true, isolation="worktree", model=<下の表>)
+   Agent(description="担当 B-003", prompt=<その行の prompt>, run_in_background=true, isolation="worktree", model=<下の表>, effort=<下の表>)
    ```
 
 4. 担当を帳簿に書きます。`squad.py --assign B-003 "Agent sonnet"`。節に `- 担当: Agent sonnet（<日本時間>）` が入ります
@@ -50,7 +50,7 @@ description: 不具合やバグの直しを、確実にそしてスピードで�
 | 決まり | 中身 |
 |---|---|
 | 1 件に 1 本 | 同じ担当に 2 件を持たせません。同じ件に 2 本を着けません。`--assign` は、担当のある節には書かずに 1 で終わります |
-| 担当のモデル | `.claude/skills/feedback-session/references/models.md` の表で選びます。原因の分からない不具合（再現の手順か原因の場所が帳簿に無い物）は難しいとし、親と同じモデルにします（Agent の `model` を省きます）。再現の手順と原因の場所が分かっている物は普通、文言や誤字だけの軽い物は易しいです |
+| 担当のモデル | `.claude/skills/feedback-session/references/models.md` の表で選びます。原因の分からない不具合（再現の手順か原因の場所が帳簿に無い物）は難しいとし、親と同じモデルにします（Agent の `model` を省きます）。再現の手順と原因の場所が分かっている物は普通、文言や誤字だけの軽い物は易しいです。エフォートも同じ表で選び、Agent の `effort` に渡します（親のエフォートは引き継ぎません） |
 | 担当名 | 種類とモデルで書きます（`Agent sonnet`、`子のセッション opus`）。public のリポジトリでは、セッションの ID を書きません |
 | 担当がしないこと | PR、マージ、Release、質問、セッション・ルーティン・Agent を立てること、ほかの件に手を出すこと。帳簿は自分の件の状態を確認待ちにする 1 回だけ書きます |
 | 親だけがすること | 帳簿への書き足しと担当の欄、取り込み、修正済みへの書き換え、PR とマージ、修正版 |

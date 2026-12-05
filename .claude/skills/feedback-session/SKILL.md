@@ -113,8 +113,8 @@ python3 .claude/skills/feedback-session/scripts/fanout.py plan \
    ユーザーがセッションを増やさないと言ったとき（会話かルーティンのプロンプトに「セッションを増やさない」「子のセッションを立てない」がある）は、計画を出さずに自分で進める。
    子に出すのは区切りのある作業だけで、long-dev そのものとルーティンは子に渡さない（紐づけ先はユーザーが使っているセッション。scheduler の「紐づけ先」）
 2. 設定を取る。`get_session`（session_id 無し）で自分の `session_context.model` と `permission_mode` を取る。権限はそのまま渡す。
-   モデルは引き継がず、束の難易度で選ぶ（下の表。計画が束ごとに出す）。effort は `create_session` に渡さない（渡すのはユーザーが言ったときだけ）。作ったら
-   `🔵 <題> を作った（モデルは <ID>、難易度 <難易度>。effort は既定）` と 1 行出す
+   モデルもエフォートも引き継がず、束の難易度で選ぶ（下の表。計画が束ごとに出す `model` と `effort` を、そのまま `create_session` に渡す）。作ったら
+   `🔵 <題> を作った（モデルは <ID>、エフォートは <値>、難易度 <難易度>）` と 1 行出す
 3. 立てる。束ごとに、計画の JSON の `create_session` の欄をそのまま `create_session` に渡す（`title`、`source_url`、`source_revision` と `outcome_branch` は親のブランチ、`model`、`permission_mode`、`tags`、`prompt`）。
    立てたら `fanout.py record --repo <owner>/<repo> --session-id <id> --title "<題>" --model <ID>` で覚える（置き場はリポジトリの外。public なので ID を書かない）
 4. 子は親のブランチに rebase して push する。自分のブランチも PR も作らない（リモートのブランチは消せず、基盤が付ける draft の PR の印も外せないので、残る物を増やさない）。
@@ -174,14 +174,14 @@ create_session(
   prompt=<下の定型>)
 ```
 
-AI が作るセッションは、権限とエフォートを元のセッション（作る側）から引き継ぎ、モデルは指示の難易度で選ぶ。先に `get_session`（session_id 無し）で自分の
-`session_context.model`、`permission_mode`、`effort_level` を取る。
+AI が作るセッションは、権限を元のセッション（作る側）から引き継ぎ、モデルとエフォートは指示の難易度で選ぶ（内容にそった物を選ぶ）。先に `get_session`（session_id 無し）で自分の
+`session_context.model`、`permission_mode`、`rate_limit_info`（上限の状態）を取る。
 
 | 設定 | 値 | 理由 |
 |---|---|---|
 | model | 指示の難易度で選ぶ（「難易度とモデル」の表。難しいは元のセッションの `session_context.model`、普通と易しいは `references/models.md` の ID） | 難しい作業を下のモデルに出すと間違え、易しい作業を上のモデルに出すと遅くて高い |
 | permission_mode | 元のセッションの `permission_mode` をそのまま（親より緩くは作れない） | `plan` は人の承認で止まる。自律のセッションには使わない |
-| effort | 元のセッションの `effort_level` を引き継ぎたいが、`create_session` に渡す欄が無く、作られた側は low になる。作ったら `🔵 <題> を作った（effort は low。元は <値>。上げるならユーザーが切り替える）` と 1 行出す | ツールに欄が無い。黙っていると low のまま回る |
+| effort | 難易度で選ぶ（`references/models.md` の表のエフォートの列。難しい high、普通 medium、易しい low）。`create_session` と Agent ツールの `effort` に渡す。元のセッションのエフォートは引き継がない。xhigh と max は、ユーザーがその作業に言ったときだけ | 易しい作業を親と同じ高いエフォートで動かすと、同じ結果にトークンを余計に使う |
 | tags | `feedback-session:auto` と `ciel:<親の skill>:<トピック>` | 消すときに、自分で立てたものを見分ける |
 | title | work-style「名前の付け方」の形 | 一覧で見分ける |
 

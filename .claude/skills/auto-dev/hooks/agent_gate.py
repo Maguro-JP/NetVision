@@ -14,7 +14,7 @@
   a. 裏で動いているエージェント（Agent の run_in_background で立て、終わりの通知がまだ来ていない物）が 0 本
   b. bug-squad の squad.py --check が 1（担当の無い致命的・重いがある）。squad.py が無いリポジトリでは見ない
 通る行（返答の中）:
-  「🔵 エージェント: 立てない（理由）」。a は理由に サイクルの終わり・上限・停止 のどれか、b は 上限・停止 のどれかがあるとき
+  「🔵 エージェント: 立てない（理由）」。a は理由に サイクルの終わり・上限・停止・変わりなし のどれか、b は 上限・停止 のどれかがあるとき
   「❌ auto-dev 停止: …」（全体を止めた）
   b は、bug-squad の「🔵 担当: <理由>」と bug-first の「🔵 バグ: <理由>」でも通る（同じ件に、通る行を 2 種類求めない）
 bug-squad の squad_gate.py がこのターンを差し戻すときは、何も言わない。担当を立てれば両方が通るので、同じターンに 2 行出さない。
@@ -48,7 +48,7 @@ NOT_HUMAN = re.compile(r"^\s*(?:Stop hook feedback|<task-notification>|<wake\b|<
                        r"|\[Request interrupted|This session is being continued|\[SYSTEM NOTIFICATION)")
 ESCAPE = re.compile(r"(?m)^\s*[🔵❕]\s*エージェント[:：]\s*立てない[（(]([^）)\n]*)")
 STOPPED = re.compile(r"(?m)^\s*❌\s*auto-dev\s*停止[:：]")
-ANY_REASON = re.compile(r"(?:サイクル|周)の終わり|上限|停止|止め")  # 周は CLAUDE.md の言い方。文書はサイクルに揃える（glossary.md）
+ANY_REASON = re.compile(r"(?:サイクル|周)の終わり|上限|停止|止め|変わりなし")  # 周は CLAUDE.md の言い方。文書はサイクルに揃える（glossary.md）
 BUG_REASON = re.compile(r"上限|停止|止め")
 BUG_ESCAPE = re.compile(r"(?m)^\s*[❕🔵❗!✅❌🟡]\s*(?:担当|バグ)[:：]\s*\S")  # bug-squad と bug-first の通る行
 NOTE = re.compile(r"<task-notification>(.*?)</task-notification>", re.S)

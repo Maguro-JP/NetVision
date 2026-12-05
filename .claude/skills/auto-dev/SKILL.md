@@ -323,6 +323,27 @@ TODO がないだけでは止まらない。上の観点でコードベースを
 ただし**作るために作らない**。3周続けて「探したが見つからない」なら、
 素直に報告して止まる。無理に見つけた改善は、たいてい無関係なリファクタになる。
 
+## 中断されたとき
+
+作業は、週の上限、ワーカーの再起動、文脈の圧縮、ユーザーの割り込みで、途中で止まる。止まった所が会話の中にしか無いと、続きを調べ直すか、やり直すことになる。
+
+- 区切りごと（調査のあと、コミットのあと、エージェントを立てたあと、長いコマンドを裏に出したあと）に、控えを残す。
+  `python3 .claude/skills/auto-dev/scripts/checkpoint.py save --task "<何をしているか>" --done "<済んだこと>" --next "<次の一手>" --where "<ブランチ、コミット、出力のファイル>"`
+- 区切りごとに小さくコミットして、作業のブランチに push する。控えはコミットしない。コンテナが入れ替わると控えも消えるので、残るのは push した物だけ
+- 再開したら、調べ直さずに控えの「次の一手」から続ける（セッションの始めに、フック `hooks/limit_gate.py` が控えを見せる）。終わったら `checkpoint.py clear`
+- エージェントが途中で止まったら、立て直さない。その作業の木の `git status` と `git diff` と `checkpoint.py show --root <作業の木>` を読んで親が引き取るか、上限が戻ってから SendMessage で続きをさせる
+- 上限で止まった知らせを受けると、`hooks/limit_gate.py` が状態を覚え、戻る時刻まで Agent と create_session の呼び出しを止める。`get_session` で `rate_limit_info.status` が allowed に戻ったのを見たら `checkpoint.py limit allowed`
+
+## トークンを無駄にしない
+
+自律のサイクルは、人が見ていない間にトークンを使う。同じ結果なら、少ないトークンで終える。
+
+- モデルとエフォートは、内容（難易度）で選ぶ。`agents.py plan` と `fanout.py plan` が出す `agent` の欄（model と effort）を、そのまま Agent ツールに渡す。親のエフォートを引き継がない。xhigh と max は、ユーザーがその作業に言ったときだけ（表は `.claude/skills/feedback-session/references/models.md`）
+- エージェントを立てる前に、`get_session` の `rate_limit_info.status` を読んで `agents.py plan --limit` に渡す（allowed 以外は 2 本まで、rejected は 0 本）。読んだ値は `checkpoint.py limit <状態> --reset <resetsAt>` で覚えさせる
+- 仕事の無いサイクルは、エージェントを立てずに 1 行で終える。直していないバグが無く、前のサイクルから新しいコミット・Issue・教訓・ユーザーの指示が無ければ、「🔵 エージェント: 立てない（変わりなし）」を書いて終える。変わりの無いリポジトリに、バグ探しと改善を毎回立てない
+- 同じ調べ物と同じ検査を繰り返さない。通った検査は、中身が変わるまで流し直さない（token-efficiency）
+- 待つのに、ターンを重ねない。長いコマンドは裏に出して 1 行で終え、通知で続ける（background-first）
+
 ## やってはいけないこと
 
 - 頼まれていない大きな設計変更

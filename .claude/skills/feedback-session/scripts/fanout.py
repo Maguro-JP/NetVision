@@ -33,6 +33,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODELS_MD = HERE.parent / "references" / "models.md"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORT_DEFAULT = {"難しい": "high", "普通": "medium", "易しい": "low"}  # 表に欄が無いときの値。私の推測
 LEVELS = ("易しい", "普通", "難しい")
 SAME = "親と同じ"
 DEFAULT_MAX = 3        # 束の上限（私の推測。レート制限は全部のセッションで共有する）
@@ -86,13 +88,20 @@ def load_models(path: Path = MODELS_MD) -> dict:
         except (ValueError, IndexError):
             continue
     return {
-        "models": {r[0]: {"session": r[1], "agent": r[2]} for r in t.get("モデルの表", []) if len(r) >= 3},
+        "models": {r[0]: {"session": r[1], "agent": r[2], "effort": effort_of(r[0], r[3] if len(r) >= 4 else "")}
+                   for r in t.get("モデルの表", []) if len(r) >= 3},
         "words": {r[0]: [w.strip() for w in re.split(r"[、,]", r[1]) if w.strip()] for r in t.get("難易度の語", []) if len(r) >= 2},
         "hard_steps": scale.get("手数がこの数以上なら難しい", 40),
         "hard_skills": scale.get("触るスキルがこの数以上なら難しい", 3),
         "guess": {lv: scale.get(f"手数が分からないときの見積もり（{lv}）", d) for lv, d in zip(LEVELS, (5, 15, 30))},
         "alias": [(r[0], r[1]) for r in t.get("親のモデルと Agent の model", []) if len(r) >= 2],
     }
+
+
+def effort_of(level: str, cell: str = "") -> str:
+    """表のエフォートの欄。欄が無い古い表と、決まった語でない値は、難易度ごとの値にする（難しい high、普通 medium、易しい low）。"""
+    cell = (cell or "").strip().lower()
+    return cell if cell in EFFORTS else EFFORT_DEFAULT.get(level, "medium")
 
 
 def skills_of(paths) -> set:
@@ -117,13 +126,14 @@ def difficulty(task: dict, cfg: dict) -> str:
 
 
 def model_for(level: str, parent_model: str, cfg: dict) -> dict:
-    """難易度から、create_session に渡す model と、Agent ツールに渡す model を返す。Agent が None なら model を省く。"""
+    """難易度から、create_session に渡す model と、Agent ツールに渡す model と、両方に渡す effort を返す。Agent が None なら model を省く。
+    effort は、親のエフォートを引き継がずに表から選ぶ（易しい作業を親と同じ max で動かすと、トークンを余計に使う）。"""
     row = cfg["models"].get(level) or cfg["models"].get("普通") or {"session": SAME, "agent": SAME}
     session = parent_model if row["session"] == SAME else row["session"]
     agent = row["agent"]
     if agent == SAME:
         agent = next((a for prefix, a in cfg["alias"] if parent_model and parent_model.startswith(prefix)), None)
-    return {"session": session or None, "agent": agent}
+    return {"session": session or None, "agent": agent, "effort": row.get("effort") or effort_of(level)}
 
 
 # ---- 作業の列 ----
@@ -259,26 +269,28 @@ def plan(tasks: list, cfg: dict, *, repo: str, branch: str, parent_model: str, p
         model = model_for(level, parent_model, cfg)
         deny = sorted({p for j, ps in enumerate(all_paths) if j != i for p in ps} | set(keep))
         b = {"title": f"FB {repo_name} {title}", "topic": title, "tags": ["feedback-session:auto", f"ciel:fanout:{slug(g[0].get('slug') or title)}"],
-             "difficulty": level, "model": model["session"], "agent_model": model["agent"],
+             "difficulty": level, "model": model["session"], "agent_model": model["agent"], "effort": model["effort"],
              "steps": sum(t["steps"] for t in g), "allow": all_paths[i], "deny": deny, "tasks": g}
         b["prompt"] = prompt(b, repo=repo, branch=branch)
         if agents:
-            b["agent"] = agent_call(f"開発 {title}", b["prompt"], b["agent_model"])
+            b["agent"] = agent_call(f"開発 {title}", b["prompt"], b["agent_model"], b["effort"])
         else:
             b["create_session"] = {"title": b["title"], "source_url": f"https://github.com/{repo}", "source_revision": branch,
-                                   "outcome_branch": branch, "model": b["model"], "permission_mode": permission_mode or "<親の permission_mode>",
+                                   "outcome_branch": branch, "model": b["model"], "effort": b["effort"], "permission_mode": permission_mode or "<親の permission_mode>",
                                    "tags": b["tags"], "prompt": b["prompt"]}
         out["bundles"].append(b)
     return out
 
 
-def agent_call(description: str, text: str, model) -> dict:
+def agent_call(description: str, text: str, model, effort: str = "") -> dict:
     """Agent ツールにそのまま渡す欄。裏で動かし（親は取りまとめに戻る）、worktree で切り離す（同時に動く物どうしで作業の木を壊さない）。
-    model は表の Agent の列。None なら省く（親と同じモデルで動く）。"""
+    model は表の Agent の列。None なら省く（親と同じモデルで動く）。effort は表のエフォートの列（内容にそった値。親のエフォートは引き継がない）。"""
     call = {"description": description[:40], "prompt": text, "subagent_type": "general-purpose",
             "run_in_background": True, "isolation": "worktree"}
     if model:
         call["model"] = model
+    if effort in EFFORTS:
+        call["effort"] = effort
     return call
 
 
@@ -316,7 +328,7 @@ def plan_markdown(p: dict) -> str:
                     "セッションは作らない。終わりの通知が来たら、親のブランチを fetch して差分を読み、検査を通して取り込む。"]
         else:
             out += ["", "立て方: 束ごとに create_session（title、source_url、source_revision、outcome_branch、model、permission_mode、tags、prompt は JSON の create_session の欄）を呼び、"
-                    "`fanout.py record` で覚え、3〜5 分後に 1 回 get_session で見て `fanout.py status` に渡す。effort は渡さない（欄を使うのはユーザーが言ったときだけ）。"]
+                    "`fanout.py record` で覚え、3〜5 分後に 1 回 get_session で見て `fanout.py status` に渡す。effort は JSON の値を渡す（難易度で選んだ値。親のエフォートは引き継がない）。"]
         for b in p["bundles"]:
             out += ["", f"## {b['title']}", f"tags: {', '.join(b['tags'])}", "", "```", b["prompt"], "```"]
     if p["parent_tasks"]:

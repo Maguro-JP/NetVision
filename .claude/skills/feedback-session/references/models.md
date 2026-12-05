@@ -1,17 +1,21 @@
 # 難易度とモデル
 
-指示の難易度でモデルを選ぶ。`scripts/fanout.py` がこの表を読むので、モデルの ID はここだけに書く
+指示の難易度で、モデルとエフォートを選ぶ（内容にそった物を選ぶ）。`scripts/fanout.py` がこの表を読むので、モデルの ID とエフォートはここだけに書く
 （ID は変わる。スキルの文やフックに散らさない）。表の列の名前と順番は変えない。
 
 ## モデルの表
 
 「親と同じ」は、親のセッションの `session_context.model` をそのまま渡す。Agent ツールでは model を省く（親のモデルで動く）。
 
-| 難易度 | create_session の model | Agent の model |
-|---|---|---|
-| 難しい | 親と同じ | 親と同じ |
-| 普通 | claude-sonnet-5-5 | sonnet |
-| 易しい | claude-haiku-5-5 | haiku |
+| 難易度 | create_session の model | Agent の model | エフォート |
+|---|---|---|---|
+| 難しい | 親と同じ | 親と同じ | high |
+| 普通 | claude-sonnet-5-5 | sonnet | medium |
+| 易しい | claude-haiku-5-5 | haiku | low |
+
+エフォートは、create_session と Agent ツールの effort にそのまま渡す。使える値は low・medium・high・xhigh・max。表の値は私の推測で、ここを書き換えれば変わる。
+元のセッションのエフォートは引き継がない。親が max や xhigh で動いていても、分けた作業は表の値で動かす（易しい作業を高いエフォートで動かすと、同じ結果にトークンを余計に使う）。
+xhigh と max は、ユーザーがその作業に言ったときだけ使う。
 
 ## 難易度の語
 

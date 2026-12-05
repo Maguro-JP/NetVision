@@ -55,10 +55,12 @@ class Models(unittest.TestCase):
         self.assertEqual(fanout.difficulty(task("設計", ["a"], difficulty="易しい"), CFG), "易しい")  # 渡された物が先
 
     def test_model_for(self):
-        self.assertEqual(fanout.model_for("難しい", PARENT, CFG), {"session": PARENT, "agent": "fable"})
-        self.assertEqual(fanout.model_for("普通", PARENT, CFG), {"session": "claude-sonnet-5-5", "agent": "sonnet"})
-        self.assertEqual(fanout.model_for("易しい", PARENT, CFG), {"session": "claude-haiku-5-5", "agent": "haiku"})
-        self.assertEqual(fanout.model_for("難しい", "", CFG), {"session": None, "agent": None})  # 親が分からなければ省く
+        self.assertEqual(fanout.model_for("難しい", PARENT, CFG), {"session": PARENT, "agent": "fable", "effort": "high"})
+        self.assertEqual(fanout.model_for("普通", PARENT, CFG), {"session": "claude-sonnet-5-5", "agent": "sonnet", "effort": "medium"})
+        self.assertEqual(fanout.model_for("易しい", PARENT, CFG), {"session": "claude-haiku-5-5", "agent": "haiku", "effort": "low"})
+        self.assertEqual(fanout.model_for("難しい", "", CFG), {"session": None, "agent": None, "effort": "high"})  # 親が分からなければ省く
+        # エフォートの欄が無い古い表と、決まった語でない値は、難易度ごとの値になる（親のエフォートは、どこからも入らない）
+        self.assertEqual([fanout.effort_of(lv, cell) for lv, cell in (("易しい", ""), ("普通", "ultra"), ("難しい", "MAX"))], ["low", "medium", "max"])
 
 
 class Plan(unittest.TestCase):
@@ -69,6 +71,8 @@ class Plan(unittest.TestCase):
         by = {b["topic"]: b for b in p["bundles"]}
         self.assertEqual(by["README の書き直し"]["model"], "claude-sonnet-5-5")
         self.assertEqual(by["フックの判定を直す"]["model"], PARENT)
+        # エフォートも難易度で選び、create_session に渡す欄に入る（内容にそった値。親の max を引き継がない）
+        self.assertEqual((by["README の書き直し"]["create_session"]["effort"], by["フックの判定を直す"]["create_session"]["effort"]), ("medium", "high"))
         self.assertEqual(by["README の書き直し"]["title"], "FB repo README の書き直し")
         self.assertIn("feedback-session:auto", by["README の書き直し"]["tags"])
         self.assertEqual(by["README の書き直し"]["deny"], [".claude/skills/x/hooks/a.py"])
@@ -119,6 +123,7 @@ class Plan(unittest.TestCase):
         for b in p["bundles"]:
             self.assertNotIn("create_session", b)
             self.assertEqual((b["agent"]["run_in_background"], b["agent"]["isolation"]), (True, "worktree"))
+            self.assertEqual(b["agent"]["effort"], b["effort"])  # Agent ツールにも、表のエフォートを渡す
             self.assertEqual(fanout.missing_rules(b["agent"]["prompt"]), [])
 
     def test_prompt_has_every_rule(self):
