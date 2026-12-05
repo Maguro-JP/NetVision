@@ -1,6 +1,6 @@
 # 漏洩が確定したときの手順
 
-**原則: 鍵を無効化するのが最優先。履歴の掃除は最後。**
+原則: 鍵を無効化するのが最優先。履歴の整理整頓は最後。
 
 commit を消しても漏れは戻らない。fork、他人のクローン、CI のログ、
 GitHub のイベント API、検索エンジンのキャッシュ、スクレイパーの収集物に残る。
@@ -12,11 +12,11 @@ GitHub のイベント API、検索エンジンのキャッシュ、スクレイ
 |---|---|
 | Anthropic API key | Console → API keys → 該当キーを削除 → 新規発行 |
 | OpenAI API key | Dashboard → API keys → Revoke |
-| GitHub PAT | Settings → Developer settings → Tokens → Delete |
-| GitHub App / OAuth | App 設定 → client secret を再生成 |
+| GitHub PAT | Settings → Developer settings → Tokens → Delete | <!-- user-terms: ignore -->
+| GitHub App / OAuth | App 設定 → client secret を再生成 | <!-- user-terms: ignore -->
 | AWS アクセスキー | IAM → 該当ユーザー → キーを無効化 → 削除 → 新規作成 |
 | GCP サービスアカウント鍵 | IAM → サービスアカウント → 鍵を削除 |
-| Slack token | App 管理画面 → Revoke |
+| Slack token | App 管理画面 → Revoke | <!-- user-terms: ignore -->
 | Stripe | Dashboard → API keys → Roll key |
 | DB のパスワード | DB 側で変更し、接続先すべてを更新 |
 | SSH 秘密鍵 | 公開鍵を各サーバから削除 → 鍵ペアを作り直す |
@@ -28,18 +28,18 @@ GitHub のイベント API、検索エンジンのキャッシュ、スクレイ
 
 ローテートの後、被害の有無を見る。
 
-- 提供元の監査ログ・使用状況（Anthropic Console、AWS CloudTrail、GitHub の
+- 提供元の監査ログ・使用状況（Anthropic Console、AWS CloudTrail、GitHub の <!-- user-terms: ignore -->
   security log、Stripe のイベント）
 - 身に覚えのない時刻・IP・地域からのアクセス
 - 課金の急増
-- リポジトリへの想定外の push、Actions の実行
+- リポジトリへの想定外の push、GitHub Actions が動いた記録
 
 **痕跡があれば、そこから先はインシデント対応。** 影響範囲の特定を優先し、
-履歴の掃除は後回しでよい。
+履歴の整理整頓は後回しでよい。
 
 ## 3. 履歴から除去する
 
-ここまで終えてから着手する。**これは再発防止と見た目の掃除であって、漏洩の解消ではない。**
+ここまで終えてから着手する。これは再発防止と見た目の整理整頓であって、漏洩の解消ではない。
 
 ### 未 push の場合
 
@@ -87,7 +87,7 @@ git push --force origin --tags
 ## 4. 再発を防ぐ
 
 1. `.gitignore` に `.env` 等を追加（すでにあるか確認）
-2. 値は環境変数か secret manager に移す
+2. 値は環境変数か secret manager に移す <!-- user-terms: ignore -->
 3. CI にスキャンを入れる
 
 ```yaml

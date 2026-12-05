@@ -101,7 +101,7 @@
 |---|---|
 | ★ PR #61: マージ済み。CI 緑。 | ★ PR #61 をマージしました。CI は緑です。 |
 | ↩ 範囲と名前: public 限定 → private から | ↩ 範囲と名前について、public 限定だったものを private の段階から見る形に直しました。 |
-| 🔵 片付け: Routine 7件 消した | 🔵 片付けとして、実行済みの Routine を 7 件消しました。 |
+| 🔵 片付け: Routine 7件 消した | 🔵 片付けとして、実行済みの Routine を 7 件消しました。 | <!-- user-terms: ignore -->
 | ❓ `**` 161 箇所: 文書にも当てるか | ❓ 文書の中の `**` 161 箇所も、応答と同じ決まりで消しますか。 |
 
 ## 英語を日本語にするとき
@@ -116,7 +116,7 @@
 
 | 英語 | 直訳 | 言い直し |
 |---|---|---|
-| This skill enables parallel development by splitting sessions per topic. | このスキルはトピックごとにセッションを分けることによって並列開発を可能にします。 | トピックごとにセッションを分けるので、並列で開発できます。 |
+| This skill enables parallel development by splitting sessions per topic. | このスキルはトピックごとにセッションを分けることによって並列開発を可能にします。 | トピックごとにセッションを分けるので、並列で開発できます。 | <!-- user-terms: ignore -->
 | Make sure to run the tests before pushing. | push する前にテストを実行することを確認してください。 | push する前に、テストを走らせてください。 |
 | It is recommended that you rotate the key first. | 最初に鍵をローテートすることが推奨されます。 | 先に鍵をローテートしてください。 |
 | The check failed because the file was not found. | ファイルが見つからなかったため、チェックは失敗しました。 | ファイルがなかったので、チェックが落ちました。 |

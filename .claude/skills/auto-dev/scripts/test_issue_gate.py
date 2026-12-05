@@ -3,6 +3,7 @@
 
 確かめること:
   - long-dev・auto-dev のサイクルで作業（編集、commit、push）をしたターンを、Issue を読んだ記録が無いか 24 時間より古いときに差し戻し、新しければ通す
+  - ユーザーの指示から続く作業は、通知で起きたターンでも通す
   - 人がほかの話をしたターン、マーカーの無いリポジトリ、子のセッション、読むだけのターン、止められた commit、origin の無いリポジトリでは通す
   - 読もうとして読めなかったターン（issues.py が終了コード 3）、読めなかった記録が新しいとき、理由の 1 行、全体を止めた行では通す
   - stop_hook_active を JSON の値で読む（空白の入った形でも通し、別の欄にある同じ語では通さない）
@@ -109,6 +110,8 @@ class Gate(unittest.TestCase):
 
     def test_turns_outside_the_cycle_and_turns_without_work_pass(self):
         self.assertEqual(self.gate([human(ROUTINE), notice(), human("README の誤字を直して"), *bash(1, COMMIT)])[0], 0)  # 人が普通に頼んだ作業
+        # 頼まれた作業の続きは、通知で起きたターンでも見ない
+        self.assertEqual(self.gate([human(ROUTINE), notice(), human("README の誤字を直して"), say("🔵 裏で直しています"), notice(), *bash(1, COMMIT)])[0], 0)
         self.assertEqual(self.gate([human("親のセッションから分けた 1 本です。" + ROUTINE), *bash(1, COMMIT)])[0], 0)  # 子
         self.assertEqual(self.gate([human(ROUTINE), call(1, "Read", file_path=str(self.root / "a.py")), result(1, "…"), *bash(2, "git status")])[0], 0)
         self.assertEqual(self.gate([human(ROUTINE), *bash(1, COMMIT, "PreToolUse:Bash hook error: [command hook 1]: 止めた", error=True)])[0], 0)

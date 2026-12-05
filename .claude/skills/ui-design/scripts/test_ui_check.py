@@ -79,11 +79,29 @@ class Check(unittest.TestCase):
         self.assertFalse(any("重い処理" in m for m in msgs("app/gui.py", py + "import threading\n")))
         self.assertEqual(msgs("app/gui.py", "import tkinter as tk\ntk.Button(root, text='保存する', command=save)\n"), [])
 
+    def test_hook_silent_outside_any_repository(self):
+        # 一時の置き場の画面は出す物ではない（B-054）。git の作業の木の中なら、これまで通り知らせる
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app" / "index.html"
+            p.parent.mkdir()
+            text = "<button>OK</button>\n<button>保存する</button>\n"
+            p.write_text(text, encoding="utf-8")
+            env = dict(os.environ)
+            env.pop("UI_DESIGN_OFF", None)
+
+            def run():
+                return subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(p), "content": text}}),
+                                      capture_output=True, text=True, env=env, check=True).stdout.strip()
+            self.assertEqual(run(), "")
+            subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+            self.assertIn("ui-design", run())
+
     def test_hook(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "app" / "index.html"
             p.parent.mkdir()
             p.write_text("<button>OK</button>\n<button>保存する</button>\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=d, check=True)  # フックは git の作業の木の中のファイルだけ見る（B-054）
             env = dict(os.environ)
             env.pop("UI_DESIGN_OFF", None)
 

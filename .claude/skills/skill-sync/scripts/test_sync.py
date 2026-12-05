@@ -123,6 +123,87 @@ class TemplateHooks(unittest.TestCase):
             for name in add:
                 self.assertEqual((d / ".claude/hooks" / name).read_bytes(), (ROOT / ".claude/hooks" / name).read_bytes(), name)
 
+    def test_only_updates_the_hook_named_after_the_skill_and_nothing_else(self):
+        # --only lessons で配ると、lessons.sh（スキルと同じ名前のフック）も新しくなること。
+        # 古いフックのままだと、配ったテスト test_lessons_hook.py が配った先で落ちる。ほかのフックは触らない
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            hooks = d / ".claude" / "hooks"
+            hooks.mkdir(parents=True)
+            (hooks / "lessons.sh").write_text("古いフック\n", encoding="utf-8")
+            (hooks / "pr-nudge.sh").write_text("古いフック\n", encoding="utf-8")
+            r = subprocess.run([sys.executable, str(HERE / "sync.py"), str(d), "--apply", "--only", "lessons"],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((hooks / "lessons.sh").read_bytes(), (ROOT / ".claude/hooks/lessons.sh").read_bytes())
+            self.assertEqual((hooks / "pr-nudge.sh").read_text(encoding="utf-8"), "古いフック\n")
+
+    def test_only_registers_the_hook_of_the_chosen_skill_and_no_other(self):
+        # --only lessons で、lessons.sh の登録（settings.json）が欠けていれば足すこと。
+        # 足さないと、ファイルが新しくても SessionStart で動かない。ほかのフック（pr-nudge.sh）の登録は、ファイルがあっても足さない
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            hooks = d / ".claude" / "hooks"
+            hooks.mkdir(parents=True)
+            for name in ("lessons.sh", "pr-nudge.sh"):
+                (hooks / name).write_bytes((ROOT / ".claude/hooks" / name).read_bytes())
+            r = subprocess.run([sys.executable, str(HERE / "sync.py"), str(d), "--apply", "--only", "lessons"],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            cmds = [h["command"] for es in json.loads((d / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"].values()
+                    for e in es for h in e["hooks"]]
+            self.assertTrue(any(".claude/hooks/lessons.sh" in c for c in cmds), cmds)
+            self.assertFalse(any("pr-nudge.sh" in c for c in cmds), cmds)
+
+
+class StopGuard(unittest.TestCase):
+    """bootstrap.sh は、既にあるファイルを上書きしない。配った先の test.sh と check.sh に古い 1 行（Stop の再入を、入力の
+    文字の並びで見る）が残ると、空白の入った JSON で外れ、止めた直後にもう一度走る（B-028 の直しが届かない）。
+    その 1 行だけを今の 1 行に替え、ほかの行（そのリポジトリのコマンド）には触らないことを見る。"""
+
+    OLD = "case \"$input\" in *'\"stop_hook_active\":true'*) exit 0;; esac"
+    BODY = "#!/usr/bin/env bash\nset -uo pipefail\ninput=\"$(cat)\"\n%s\necho own-command >&2; exit 2\n"
+    SPACED = '{"session_id": "s",\n  "stop_hook_active": true}'
+
+    def make(self, tmp, name, line):
+        (Path(tmp) / ".claude/hooks").mkdir(parents=True, exist_ok=True)
+        f = Path(tmp) / ".claude/hooks" / name
+        f.write_text(self.BODY % line, encoding="utf-8")
+        return f
+
+    def run_hook(self, f, payload):
+        """そのリポジトリのコマンドまで走れば 2、再入として止まれば 0。"""
+        return subprocess.run(["bash", str(f)], input=payload, capture_output=True, text=True, cwd=f.parent).returncode
+
+    def test_old_line_is_replaced_and_the_json_spacing_no_longer_matters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [self.make(tmp, n, self.OLD) for n in ("check.sh", "test.sh")]
+            self.assertNotEqual(self.run_hook(files[0], self.SPACED), 0)  # 古い行は再入を見分けられず、後ろのコマンドまで走る
+            self.assertEqual(sync.stale_stop_guards(Path(tmp)), ["check.sh", "test.sh"])
+            sync.apply_stop_guards(Path(tmp), ["check.sh", "test.sh"])
+            for f in files:
+                self.assertEqual(self.run_hook(f, self.SPACED), 0)
+                self.assertNotEqual(self.run_hook(f, '{"stop_hook_active":false}'), 0)  # 再入でないときは、これまで通り走る
+                self.assertIn("own-command", f.read_text(encoding="utf-8"))  # そのリポジトリのコマンドは残る
+            self.assertEqual(sync.stale_stop_guards(Path(tmp)), [])
+
+    def test_files_without_the_old_line_are_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self.make(tmp, "test.sh", "# 自分で書いた見分け")
+            before = f.read_bytes()
+            self.assertEqual(sync.stale_stop_guards(Path(tmp)), [])
+            sync.apply_stop_guards(Path(tmp), ["test.sh"])
+            self.assertEqual(f.read_bytes(), before)
+
+    def test_new_line_is_what_bootstrap_writes(self):
+        # 替える先の行が bootstrap.sh の出す行とずれると、新しく作ったリポジトリと配った先で見分け方が分かれる
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True, capture_output=True)
+            (Path(tmp) / "Makefile").write_text("test:\n\t@true\n", encoding="utf-8")
+            boot = ROOT / ".claude/skills/repo-bootstrap/scripts/bootstrap.sh"
+            subprocess.run(["bash", str(boot), tmp], check=True, capture_output=True, timeout=120)
+            self.assertIn(sync.NEW_STOP_GUARD, (Path(tmp) / ".claude/hooks/test.sh").read_text(encoding="utf-8").splitlines())
+
 
 class Lessons(unittest.TestCase):
     """LESSONS.md は対象の記録なので、Ciel にしか無い項目を足すだけにしてきた。足すだけだと、Ciel で「次から」を直しても、
@@ -151,6 +232,16 @@ class Lessons(unittest.TestCase):
         self.assertEqual(merged, "# 失敗の記録\n\n" + self.KEPT + "\n" + mine + self.NOW + "\n")
         self.assertEqual(n, 2)  # 足した 1 件（Ciel にしか無い教訓）と、替えた 1 件
         self.assertEqual(sync.merge_lessons(self.CIEL, merged), (merged, 0))  # 2 回目は、足す物も替える物も無い
+
+    def test_a_heading_whose_only_difference_is_the_mark_is_the_same_record(self):
+        # 見出しの ❔ を ❓ に替えた教訓は、配った先の古い見出しの項目と同じ記録として扱う。
+        # 別の項目として足すと、同じ教訓が古い見出しと新しい見出しの 2 つに並ぶ
+        ciel = "# 失敗の記録\n\n## 2026-11-15 確認の ❓ への返事が来る前に、PR を作った\n場面: PR\n起きたこと: a\n判定の誤り: b\n" f"次から: {self.NOW}\n"
+        old = ciel.replace("❓", "❔").replace(self.NOW, self.OLD)
+        merged, n = sync.merge_lessons(ciel, old)
+        self.assertEqual(merged, ciel.replace("❓", "❔"))  # 見出しは対象のまま、「次から」だけが今の文
+        self.assertEqual(n, 1)
+        self.assertEqual(merged.count("## 2026-11-15"), 1)
 
     def test_records_written_in_the_target_are_never_rewritten(self):
         # 対象だけの教訓（Ciel に無い見出し）は、古い文と同じ「次から」でも触らない。

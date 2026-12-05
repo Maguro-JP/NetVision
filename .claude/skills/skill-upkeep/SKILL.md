@@ -66,6 +66,7 @@ Ciel 自身のツール（`scripts/`、`.claude/hooks/`、各スキルの `scrip
 | 短い一言の数と、そのあとの聞き返し | Ciel のセッションでは `~/.claude/state/prompt-from-context/metrics.jsonl`（brief.py が短い一言ごとに書く）の件数と、同じセッションの直後の返答で ❓ を出した数（verify-before-done の metrics.jsonl の questions） |
 | ユーザーのいらだちと、同じ指示の 2 回目 | `~/.claude/state/user-emotion/metrics.jsonl`（emotion.py が一言ごとに書く）の「感情」が いらだち か 怒り の行の数と、「同じ指示」が 2 回目以上の行の数。増えたら、その一言と前の返答を読み、何がずれたかを lessons に書く |
 | ツールの出力に根拠の無い主張、矛盾、撤回 | 同じ metrics.jsonl の unbacked（完了の語の種類の一覧）、contradiction、retraction の数 |
+| 指示されたことを記録や放置で終えた数と、指摘を直さずに終えた数 | `python3 .claude/skills/follow-instructions/hooks/do_gate.py --stats --days 7`（do_gate.py が差し戻すたびに書く）の a（後に回す形）、b（実装の跡が無い）、c（指摘を直していない）の数。未実装のまま残っている指示は `directives.py --open` |
 | Routine の成果 | 実行された回数に対して、リポジトリにコミットか PR が増えた回数 |
 
 数が良くならない物差しがあれば、次の週の改修はそこに絞る。

@@ -48,6 +48,13 @@ class Patterns(unittest.TestCase):
                          "t = secrets.token_hex(16)", "print('Enter password:')", "cur.execute('SELECT * FROM t WHERE id = ?', (uid,))"])
         self.assertEqual(vuln_scan.scan_text("a.py", src), [])
 
+    def test_weak_hash_marked_not_for_security_is_not_high(self):
+        """usedforsecurity=False の md5/sha1 は、近くに key などの語があっても重大にしない。鍵やパスワードの用途は重大のまま。"""
+        ok = "key = hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()"
+        bad = "key = hashlib.sha1(text.encode()).hexdigest()"
+        self.assertEqual([f.sev for f in vuln_scan.scan_text("a.py", ok) if f.id == "V08"], ["注意"])
+        self.assertEqual([f.sev for f in vuln_scan.scan_text("a.py", bad) if f.id == "V08"], ["重大"])
+
     def test_yaml_load_with_nested_call_and_safe_loader_is_ok(self):
         # 引数の中の呼び出しの ) で先読みが止まり、後ろの SafeLoader を見失って誤検出していた
         for src in ("yaml." + "load(fetch(), Loader=SafeLoader)",
@@ -82,6 +89,20 @@ class Patterns(unittest.TestCase):
                     "os.sys" + "tem(cmd)"):
             self.assertEqual(v02("a.py", src), ["重大"], src)
 
+    def test_shell_passed_as_a_variable_is_found(self):
+        # shell=True の字面だけを見ていて、shell=use_shell のように変数で渡す形が何も出なかった（B-035）。Bandit の B602 は変数でも見る
+        for src in ("subprocess.run(cmd, shell=use_shell)",
+                    "subprocess.run(\n    cmd,\n    shell=self.use_shell,\n)"):
+            self.assertEqual(v02("a.py", src), ["重大"], src)
+        self.assertEqual(v02("a.py", "subprocess.run('ls -l', shell=use_shell)"), ["注意"])  # 決まった文字列は注意のまま
+
+    def test_shell_variable_that_is_not_a_call_is_not_found(self):
+        # 呼び出しではない形（引数の既定値）と、シェルを通さない値は出さない
+        for src in ("def sh(cmd, shell=use_shell):\n    return cmd",
+                    "subprocess.run(cmd, shell=False)",
+                    "subprocess.run(cmd, shell=None)"):
+            self.assertEqual(v02("a.py", src), [], src)
+
     def test_shell_with_a_fixed_string_stays_low(self):
         # 決まった文字列には注入の口が無いので、注意のまま（重大に上げると、直す所の無い行で PR の前の確認が止まる）
         k = "sh" + "ell=True"
@@ -99,6 +120,23 @@ class Patterns(unittest.TestCase):
         for call in ("exec(`ls -l`)", "const m = re.exec(line)", "return $exec(regex, s) !== null"):
             self.assertEqual(v02("a.js", head + call), ["注意"], call)
         self.assertEqual(v02("a.js", "const m = re.exec(line)\ndb.exec(sql)"), ["注意", "注意"])  # child_process の無いファイル
+
+    def test_js_exec_shapes_the_first_pattern_missed(self):
+        # 引用符で始まる引数（文字列と変数をつないだ形）、複数行の呼び出し、const { exec } = cp の 2 段の取り出し、複数行の import は、重大にする
+        cp = "const cp = require('child_process')\n"
+        for src in ("const { exec } = require('child_process')\nexec('rm -rf ' + p)",
+                    "const { exec } = require('child_process')\nexec(\"rm -rf \" + p, cb)",
+                    "const { exec } = require('child_process')\nexec(\n  cmd\n)",
+                    "const { exec } = require('child_process')\nexec(\n  'rm -rf ' + p\n)",
+                    cp + "const { exec } = cp\nexec(cmd)",
+                    "import {\n  exec,\n  spawn,\n} from 'child_process'\nexec(cmd)",
+                    "const {\n  exec,\n} = require('child_process')\nexec(cmd)"):
+            self.assertEqual(v02("a.js", src), ["重大"], src)
+        # 決まった文字列と、child_process と分からない exec は、注意のまま
+        for src in ("const { exec } = require('child_process')\nexec('ls -l')",
+                    "const { exec } = require('child_process')\nexec('a' + 'b')",
+                    "db.exec('SELECT ' + x)"):
+            self.assertEqual(v02("a.js", src), ["注意"], src)
 
     def test_ignore_marker(self):
         src = "subprocess.run(cmd, sh" + "ell=True)  # code-check: ignore"
@@ -158,6 +196,70 @@ class Repo(unittest.TestCase):
         r = subprocess.run([sys.executable, str(HERE / "vuln_scan.py"), self.d, "--diff", "HEAD"], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("old.py:4", r.stdout)
+
+    def test_ruff_shell_severity_follows_command(self):
+        """決まった文字列の shell=True は、ruff でも bandit と正規表現と同じく注意。組み立てた文字列は重大。入っているツールで重さを変えない。"""
+        import tools
+        if not tools.find("ruff"):
+            self.skipTest("ruff が無い")
+        (self.root / "fixed.py").write_text("import subprocess\nsubprocess.run('/bin/ls -la', sh" + "ell=True)\n", encoding="utf-8")
+        (self.root / "dyn.py").write_text("import subprocess\nsubprocess.run('ls ' + p, sh" + "ell=True)\n", encoding="utf-8")
+        found = {f.path: f.sev for f in vuln_scan.ruff_findings(self.root, ["fixed.py", "dyn.py"]) if f.id == "S602"}
+        self.assertEqual(found, {"fixed.py": "注意", "dyn.py": "重大"})
+
+    def test_ruff_matches_bandit_medium(self):
+        """bandit が重大（MEDIUM）にする mktemp（B306）と XML の読み込み（B314）は、ruff の S306・S314 でも重大。入っているツールで重さを変えない。"""
+        import tools
+        if not (tools.find("ruff") and tools.find("bandit")):
+            self.skipTest("ruff と bandit が無い")
+        (self.root / "m.py").write_text("import tempfile\nimport xml.etree.ElementTree as ET\ntempfile.mktemp()\nET.parse(f)\n", encoding="utf-8")
+        r = {(f.id, f.sev) for f in vuln_scan.ruff_findings(self.root, ["m.py"])}
+        b = {(f.id, f.sev) for f in vuln_scan.bandit_findings(self.root, ["m.py"])}
+        self.assertIn(("B306", "重大"), b)
+        self.assertIn(("B314", "重大"), b)
+        self.assertLessEqual({("S306", "重大"), ("S314", "重大")}, r)
+
+    def _sev_by_path(self, src):
+        """同じ最後の行の重さを、bandit だけ、ruff だけ、どちらも無い（正規表現）の 3 つの経路で出す。行の無い経路は None。"""
+        import tools
+        if not (tools.find("ruff") and tools.find("bandit")):
+            self.skipTest("ruff と bandit が無い")
+        (self.root / "one.py").write_text(src, encoding="utf-8")
+        last = len(src.splitlines())
+        rank = {"重大": 3, "注意": 2, "情報": 1}
+        out = {}
+        for name, found in (("bandit", vuln_scan.bandit_findings(self.root, ["one.py"])), ("ruff", vuln_scan.ruff_findings(self.root, ["one.py"])), ("正規表現", vuln_scan.scan_text("one.py", src))):
+            sevs = [f.sev for f in found if f.line == last and f.id not in ("F821",)]
+            out[name] = max(sevs, key=lambda x: rank.get(x, 0)) if sevs else None
+        return out
+
+    def test_same_severity_hardcoded_secret(self):
+        """直書きの鍵（B105・B106・B107、S105・S106・S107）は、どの経路でも重大（bandit は LOW を注意にしていた）。"""
+        for src in ('password = "hunter2hunter"\n', 'DEFAULT_TOKEN = "hunter2hunter"\n', 'def f(password="hunter2hunter"): pass\n', 'connect(password="hunter2hunter")\n'):
+            self.assertEqual(self._sev_by_path(src), {"bandit": "重大", "ruff": "重大", "正規表現": "重大"}, src)
+
+    def test_same_severity_weak_hash(self):
+        """md5 は、鍵やパスワードの近くなら重大、ほかは注意を、どの経路でも同じにする。"""
+        self.assertEqual(self._sev_by_path("import hashlib\nhashlib.md5(data)\n"), {"bandit": "注意", "ruff": "注意", "正規表現": "注意"})
+        self.assertEqual(self._sev_by_path("import hashlib\nhashlib.md5(password)\n"), {"bandit": "重大", "ruff": "重大", "正規表現": "重大"})
+
+    def test_same_severity_request_without_timeout(self):
+        """timeout の無い requests（B113、S113）は、どの経路でも注意。timeout があれば出さない。"""
+        self.assertEqual(self._sev_by_path("import requests\nrequests.get(u)\n"), {"bandit": "注意", "ruff": "注意", "正規表現": "注意"})
+        self.assertEqual(self._sev_by_path("import requests\nrequests.get(u, timeout=3)\n"), {"bandit": None, "ruff": None, "正規表現": None})
+
+    def test_same_severity_random(self):
+        """random（B311、S311）は、鍵やトークンの近くなら重大、それ以外は情報を、どの経路でも同じにする。"""
+        self.assertEqual(self._sev_by_path("import random\nx = random.random()\n"), {"bandit": "情報", "ruff": "情報", "正規表現": "情報"})
+        self.assertEqual(self._sev_by_path("import random\ntoken = random.random()\n"), {"bandit": "重大", "ruff": "重大", "正規表現": "重大"})
+
+    def test_same_severity_xml_parse(self):
+        """細工した XML を読む形（B313〜B319、S313〜S319）は、どの経路でも重大。defusedxml なら出さない。"""
+        for head, call in (("import xml.etree.ElementTree as ET", "ET.parse(f)"), ("import xml.etree.cElementTree as CET", "CET.parse(f)"),
+                           ("import xml.sax", "xml.sax.parseString(s, h)"), ("import xml.dom.minidom", "xml.dom.minidom.parse(f)"),
+                           ("import xml.dom.pulldom", "xml.dom.pulldom.parse(f)"), ("import xml.dom.expatbuilder", "xml.dom.expatbuilder.parse(f)"),
+                           ("import xml.sax.expatreader", "xml.sax.expatreader.create_parser()")):
+            self.assertEqual(self._sev_by_path(head + "\n" + call + "\n"), {"bandit": "重大", "ruff": "重大", "正規表現": "重大"}, call)
 
     def test_cli_with_tools_merges_same_line(self):
         import tools
@@ -224,6 +326,37 @@ class MovedBase(unittest.TestCase):
         from common import merge_base
         self.assertEqual(merge_base(self.root, "no-such-ref"), "no-such-ref")
         self.assertEqual(len(merge_base(self.root, "base")), 40)
+
+
+class BundledSemgrepRules(unittest.TestCase):
+    """同梱の semgrep の規則が、正規表現の経路（V02）と同じ形を重大にするか。規則の読み込みの失敗も、ここで落ちる。"""
+
+    SAMPLE = (
+        'const { exec, execSync } = require("child_process");\n'
+        "function a(cmd) { exec(cmd); }\n"
+        "function b(cmd) { execSync(cmd, {}); }\n"
+        "function c(x) { exec(`ls ${x}`); }\n"
+        'function d(x) { exec("ls " + x); }\n'
+        'function e() { exec("ls -l"); }\n'
+        "function f() { exec(`ls -l`); }\n"
+    )
+
+    def test_exec_rule_sees_variable_template_and_concat_but_not_fixed_strings(self):
+        import json
+        import tools
+        exe = tools.find("semgrep")
+        if not exe:
+            self.skipTest("semgrep が無い")
+        rules = HERE.parent / "references" / "semgrep-rules.yml"
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "sample.js"
+            src.write_text(self.SAMPLE, encoding="utf-8")
+            r = subprocess.run([exe, "scan", "--json", "--quiet", "--metrics=off", "--disable-version-check", "--config", str(rules), str(src)],
+                               capture_output=True, text=True, cwd=d)
+        data = json.loads(r.stdout)
+        self.assertEqual(data.get("errors"), [], data.get("errors"))
+        lines = sorted(x["start"]["line"] for x in data["results"] if x["check_id"].endswith("js-child-process-exec"))
+        self.assertEqual(lines, [2, 3, 4, 5])
 
 
 class BadRoot(unittest.TestCase):

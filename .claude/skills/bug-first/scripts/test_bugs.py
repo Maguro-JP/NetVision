@@ -5,6 +5,7 @@
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -175,6 +176,19 @@ class Cli(Base):
         self.assertEqual(json.loads(out), [])
         code, out = run(self.root, "--stats")
         self.assertIn("見つけた 1、直した 1、残り 0", out)
+
+    def test_list_survives_closed_pipe(self):
+        """| head のように読む側が先に閉じても、Traceback を出さずに終わる（B-039）。"""
+        run(self.root, "--add", "起動しない")
+        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        p = subprocess.Popen([sys.executable, str(HERE / "bugs.py"), "--root", str(self.root), "--list"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        p.stdout.close()  # 読む側が先に閉じた状態
+        err = p.stderr.read()
+        p.stderr.close()
+        p.wait(timeout=60)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("BrokenPipeError", err)
 
     def test_errors(self):
         self.assertEqual(run(self.root, "--set", "B-001", "--state", "修正中")[0], 1)

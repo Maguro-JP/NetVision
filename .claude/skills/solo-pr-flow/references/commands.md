@@ -203,7 +203,7 @@ gh pr view <n> --json additions,deletions,changedFiles   # F8
 | F8 | `changedFiles >= 100` または `deletions >= 1000` |
 
 リポジトリに検証スクリプトがあるなら、F2 はそれを再利用する
-（Ciel なら `./scripts/validate.sh` の secret scan）。
+（Ciel なら `./scripts/validate.sh` の secret-leak-check）。
 
 ## acknowledged の書き方
 

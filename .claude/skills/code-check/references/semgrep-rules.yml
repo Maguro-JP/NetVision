@@ -79,12 +79,18 @@ rules:
   - id: js-child-process-exec
     languages: [javascript, typescript]
     severity: ERROR
-    message: child_process.exec に組み立てた文字列を渡している（OWASP A03）
-    patterns:
-      - pattern-either:
-          - pattern: exec(`...${$X}...`, ...)
-          - pattern: execSync(`...${$X}...`, ...)
-          - pattern: exec($A + $B, ...)
+    message: child_process.exec に変数や組み立てた文字列を渡している（OWASP A03）
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: exec($X, ...)
+              - pattern: execSync($X, ...)
+              - pattern: child_process.exec($X, ...)
+              - pattern: child_process.execSync($X, ...)
+          - pattern-not: $F("...", ...)
+          - pattern-not: $F(`...`, ...)
+      - pattern: exec(`...${$Y}...`, ...)
+      - pattern: execSync(`...${$Y}...`, ...)
   - id: js-innerhtml
     languages: [javascript, typescript]
     severity: ERROR
@@ -101,7 +107,7 @@ rules:
     severity: ERROR
     message: TLS の検証を切っている（OWASP A02）
     pattern-either:
-      - pattern: rejectUnauthorized: false
+      - pattern: "rejectUnauthorized: false"
       - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
   - id: js-math-random-token
     languages: [javascript, typescript]

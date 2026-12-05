@@ -16,7 +16,7 @@
 |---|---|---|
 | PR の現在の head | `gh pr view <n> --json headRefOid` | `pull_request_read` method=`get` の `head.sha` |
 | チェック一覧 | `gh pr checks <n>` | `pull_request_read` method=`get_check_runs` |
-| ワークフローの実行 | `gh run list --branch <ブランチ>` | `actions_list` method=`list_workflow_runs` |
+| GitHub Actions が動いた記録 | `gh run list --branch <ブランチ>` | `actions_list` method=`list_workflow_runs` |
 | 実行の中のジョブ | `gh run view <run-id> --json jobs` | `actions_list` method=`list_workflow_jobs` |
 | ジョブのログ | `gh run view --job <job-id> --log-failed` | `get_job_logs` |
 

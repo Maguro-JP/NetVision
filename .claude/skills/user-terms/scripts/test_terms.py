@@ -46,6 +46,29 @@ class Table(unittest.TestCase):
         self.assertEqual(find("PR をマージし、リポジトリのディレクトリを整理整頓しました。後片付けも済みです。ユーザーの指示です。"), [])
         self.assertEqual(find("secret-leak-check と content-audit と update_pull_request を呼びます。"), [])
 
+    def test_function_name_spawn_is_not_a_variant_but_spawn_suru_is(self):
+        # 配列で渡す関数の名前（spawn）は文章の語ではない。「spawn する」という言い方だけを拾う
+        self.assertEqual(find("配列で渡す（shell=False、execFile、spawn）。"), [])
+        self.assertEqual([u for _, _, u in find("セッションを spawn する。")], ["セッションをたてる"])
+
+    def test_module_and_command_names_are_not_variants(self):
+        # モジュールの名前（secrets）、コマンドの名前（npm audit、pip-audit）は文章の語ではない
+        self.assertEqual(find("| V09 | random | 予測できる | secrets、crypto.randomBytes | B311 |"), [])
+        self.assertEqual(find("依存の脆弱性（pip-audit、npm audit）。"), [])
+        self.assertEqual(find("Actions の secrets はマスクされる。"), [])
+        # 文の中の言い換えは拾える
+        self.assertEqual([u for _, _, u in find("secrets をリポジトリに入れない。")], ["機密情報"])
+        self.assertEqual([u for _, _, u in find("コードの audit を行う。")], ["精査"])
+
+    def test_github_feature_name_secrets_and_ignore_marker(self):
+        # GitHub の機能の名前としての secrets は名前として除く
+        self.assertEqual(find("Actions のログでは secrets はマスクされる。リポジトリの secrets に入れる。"), [])
+        # 製品名の行は、無視の印を付けた行だけ見ない。普通の文の token は拾える
+        self.assertEqual(find("| GitHub token | `ghp_` | high | <!-- user-terms: ignore -->"), [])
+        self.assertEqual([u for _, _, u in find("token を使って呼ぶ。")], ["トークン"])
+        # バッククォートの中は見ない
+        self.assertEqual(find("`settings.json` の `hooks` と `secrets` と `token`。"), [])
+
     def test_code_quotes_urls_paths_are_skipped(self):
         text = "`repo` と「プルリク」と https://example.com/repo と docs/USAGE.md と <owner>/<repo> は見ない。\n```\nRoutine\n```\n"
         self.assertEqual(find(text), [])

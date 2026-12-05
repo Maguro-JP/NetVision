@@ -7,7 +7,7 @@
 見るのは、次が全部そろったとき。サイクルのターンの見分け（1〜3）は agent_gate.py と同じで、記録の読み手（scan）も共に使う。
   1. リポジトリの根にマーカー .claude/quiet がある（auto-dev と long-dev がサイクルの始めに置き、全体を止めるときに外す）
   2. このターンを始めたのが、人の一言ではない物（エージェントの終わりの通知、予約の起動、ルーティンの通知）か、
-     long-dev・auto-dev を起動する一言。人がほかの話をしたターンは見ない（ユーザーの一言が先）
+     long-dev・auto-dev を起動する一言。人がほかの話をしたターンと、そのあとの通知で起きたターン（ユーザーが指示した作業の続き）は見ない
   3. 親のセッションから分けた子ではない
   4. このターンに作業をした（リポジトリの中の編集、git の commit・push の、成功した呼び出し）。読むだけのターンは止めない
 差し戻すのは、そのリポジトリの Issue を読んだ記録（scripts/issues.py の mark が書く）が 24 時間より古いか、無いとき。
@@ -134,8 +134,8 @@ def main() -> int:
     start = st["start"]
     if not start or agent_gate.CHILD.search(st["first_human"]) or agent_gate.CHILD.search(start["text"][:2000]):
         return 0
-    if start["human"] and not agent_gate.CYCLE.search(start["text"]):
-        return 0  # 人がほかの話をしたターン。ユーザーの一言が先
+    if st["directed"]:
+        return 0  # 人がほかの話をしたターンと、その続き（通知で起きたターン）。ユーザーの一言が先
     if not worked(st, root) or unreadable_this_turn(st, issues.FAILED_LINE):
         return 0
     last = d.get("last_assistant_message")
