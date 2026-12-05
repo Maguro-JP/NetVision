@@ -6,10 +6,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent.parent / "hooks" / "done_check.py"
+NOTICE = "<task-notification>precheck が終わりました</task-notification>"
+LINES = (("🔵 検査: precheck を裏で動かしています。", "経過の行"), ("🔵 通ったらマージします。", "予定の行"))
 
 
 def transcript(path: Path, user: str, assistant: str, tools, results) -> None:
@@ -32,6 +35,7 @@ class DoneCheck(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
+        self.sessions = 0
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -41,8 +45,10 @@ class DoneCheck(unittest.TestCase):
         transcript(t, user, assistant, tools, results)
         env = dict(os.environ, DONE_CHECK_STATE=str(self.dir / "state"))
         env.pop("DONE_CHECK_OFF", None)
+        # transcript を作り直すので、呼び出しごとに別のセッションにする。同じセッションだと、前の呼び出しで見た所から後だけを見る
+        self.sessions += 1
         r = subprocess.run([sys.executable, "-I", str(HOOK)],
-                           input=json.dumps({"transcript_path": str(t), "stop_hook_active": active, "session_id": "s1"}),
+                           input=json.dumps({"transcript_path": str(t), "stop_hook_active": active, "session_id": f"h{self.sessions}"}),
                            capture_output=True, text=True, env=env)
         return r.returncode, r.stderr
 
@@ -148,13 +154,13 @@ class DoneCheck(unittest.TestCase):
         self.assertTrue(self.last_metric()["retraction"])
 
     # 通知は人の発言ではない
-    def run_rows(self, rows):
+    def run_rows(self, rows, session: str = "s1", active: bool = False):
         t = self.dir / "t2.jsonl"
         t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
         env = dict(os.environ, DONE_CHECK_STATE=str(self.dir / "state"))
         env.pop("DONE_CHECK_OFF", None)
         r = subprocess.run([sys.executable, "-I", str(HOOK)],
-                           input=json.dumps({"transcript_path": str(t), "stop_hook_active": False, "session_id": "s1"}),
+                           input=json.dumps({"transcript_path": str(t), "stop_hook_active": active, "session_id": session}),
                            capture_output=True, text=True, env=env)
         return r.returncode, r.stderr
 
@@ -169,6 +175,84 @@ class DoneCheck(unittest.TestCase):
         ]
         code, err = self.run_rows(rows)
         self.assertEqual(code, 0, err)
+
+    # 経過の行と予定の行は、前の Stop で見た所から後の文だけを見る（B-047）。
+    # 見た所は、セッションごとの控え（DONE_CHECK_STATE の seen-<session_id>.json）に残る。
+    # 1 回差し戻した行を、人の発言が来るまで、あとの Stop のたびに差し戻さないため
+    @staticmethod
+    def said(s: str) -> dict:
+        return {"type": "assistant", "message": {"content": [{"type": "text", "text": s}]}}
+
+    def replies(self, first: str, notice: str = NOTICE):
+        return [
+            {"type": "user", "message": {"content": "検査を流して"}},
+            self.said(first),
+            {"type": "user", "message": {"content": "Stop hook feedback:\n経過の行がある。"}},
+            self.said("🔵 検査: 出力は /tmp/precheck.log にあります。"),
+            {"type": "user", "message": {"content": notice}},
+            self.said("🔵 通知: 検査の結果は /tmp/precheck.log にあります。"),
+        ]
+
+    def test_line_seen_at_an_earlier_stop_is_not_blocked_again(self):
+        # 通知の形は問わない。区切りは通知ではなく、前の Stop で見た所
+        cases = [(first, word, notice) for first, word in LINES for notice in (NOTICE, "[escaped: system-reminder>今日の日付です。")]
+        for n, (first, word, notice) in enumerate(cases):
+            rows, session = self.replies(first, notice), f"again{n}"
+            code, err = self.run_rows(rows[:2], session)
+            self.assertEqual(code, 2, first)
+            self.assertIn(word, err)
+            self.assertEqual(self.run_rows(rows[:4], session, active=True)[0], 0)  # 差し戻しのあとに足した行は、見終えた扱い
+            code, err = self.run_rows(rows, session)
+            self.assertEqual(code, 0, f"{first} {notice} {err}")
+            m = self.last_metric()
+            self.assertEqual((m["progress_lines"], m["future_plan_lines"], m["plan_lines"]), (0, 0, 0), first)
+
+    def test_notification_in_the_middle_of_a_reply_does_not_hide_its_lines(self):
+        for n, (first, word) in enumerate(LINES):
+            rows = [
+                {"type": "user", "message": {"content": "検査を流して"}},
+                self.said(first),
+                {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}},
+                {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
+                {"type": "user", "message": {"content": NOTICE}},
+                self.said("🔵 検査: 出力は /tmp/precheck.log にあります。"),
+            ]
+            code, err = self.run_rows(rows, f"middle{n}")
+            self.assertEqual(code, 2, first)
+            self.assertIn(word, err)
+
+    def test_without_usable_state_every_line_is_checked(self):
+        rows = self.replies(LINES[0][0])
+        seen = self.dir / "state" / "seen-nostate.json"
+        self.assertEqual(self.run_rows(rows, "nostate")[0], 2)   # 控えが無い
+        good = json.loads(seen.read_text(encoding="utf-8"))
+        self.assertEqual(self.run_rows(rows, "nostate")[0], 0)   # 控えがあれば見直さない（下の、壊れた控えとの対比）
+        for broken in ("{", "[]", json.dumps(dict(good, count=99)), json.dumps(dict(good, count=-1))):
+            seen.write_text(broken, encoding="utf-8")
+            self.assertEqual(self.run_rows(rows, "nostate")[0], 2, broken)
+        for _ in range(2):   # session_id が無ければ控えを作らず、何回呼んでも全部を見る
+            self.assertEqual(self.run_rows(rows, "")[0], 2)
+
+    def test_new_human_message_does_not_carry_the_count(self):
+        turn = [{"type": "user", "message": {"content": "検査を流して"}}, self.said(LINES[0][0])]
+        self.assertEqual(self.run_rows(turn, "carry")[0], 2)
+        # 同じ文の発言でも、transcript の中の位置が違えば新しいターン。前のターンの件数（1）を持ち越すと、この行を見逃す
+        code, err = self.run_rows(turn + turn, "carry")
+        self.assertEqual(code, 2)
+        self.assertIn(LINES[0][1], err)
+
+    # 控えはセッションごとに 1 つ増える。終わったセッションの物を残さないよう、控えを書くときに古い物を消す
+    def test_old_seen_files_are_removed(self):
+        state = self.dir / "state"
+        state.mkdir()
+        old, new, metrics = state / "seen-old.json", state / "seen-new.json", state / "metrics.jsonl"
+        for f in (old, new, metrics):
+            f.write_text("{}\n", encoding="utf-8")
+        long_ago = time.time() - 8 * 86400
+        for f in (old, metrics):   # metrics.jsonl は古くても控えではないので残す
+            os.utime(f, (long_ago, long_ago))
+        self.run_rows(self.replies(LINES[0][0]), "now")
+        self.assertEqual(sorted(p.name for p in state.iterdir()), ["metrics.jsonl", "seen-new.json", "seen-now.json"])
 
     # 訂正への返事
     def test_pushback_after_correction_is_blocked(self):

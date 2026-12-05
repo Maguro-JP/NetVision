@@ -18,6 +18,8 @@
 
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -144,6 +146,19 @@ def texts(d: dict):
     return new, old
 
 
+def outside_any_repo(path: str) -> bool:
+    """どのリポジトリにも入っていないファイルか（私の推測: 一時の置き場のスクリプトは出す物ではない）。
+    git が無い、判定に失敗した、のときは偽にして、今まで通り見る（見ない側には倒さない）。"""
+    git = shutil.which("git")
+    if not git:
+        return False
+    try:
+        r = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=os.path.dirname(os.path.abspath(path)), capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode != 0 and "not a git repository" in r.stderr
+
+
 def main() -> int:
     if _cs.off():
         return 0
@@ -152,7 +167,7 @@ def main() -> int:
         return 0
     inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
     path = str(inp.get("file_path") or "").replace("\\", "/")
-    if not path or SKIP_PATH.search(path):
+    if not path or SKIP_PATH.search(path) or outside_any_repo(path):
         return 0
     root = Path.cwd()
     new, old = texts(d)

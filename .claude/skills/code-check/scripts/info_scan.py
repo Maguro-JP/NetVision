@@ -39,12 +39,30 @@ HOST = re.compile(r"https?://([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?::\d+)?", re.I)
 LOCAL = re.compile(r"^(localhost|127\.|0\.0\.0\.0|example\.(com|org|net)|.*\.local|.*\.example\.com)$", re.I)
 PII = [("メールアドレス", r"\b(e[-_]?mail(_address)?|mail_addr)\b|メールアドレス"), ("電話番号", r"\b(phone(_number)?|tel(ephone)?|mobile)\b|電話番号"),
        ("住所", r"\b(address|postal_code|zip_code|zipcode)\b|住所|郵便番号"), ("氏名", r"\b(full_name|first_name|last_name|family_name|given_name|real_name)\b|氏名|本名"),
-       ("生年月日・年齢", r"\b(birth(day|_date)?|date_of_birth|dob|age)\b|生年月日"), ("公的な番号", r"\b(ssn|my_number|passport(_no)?|driver_?licen[cs]e)\b|マイナンバー|個人番号"),
+       ("生年月日・年齢", r"\b(birth(day|_date)?|date_of_birth|dob|(user|person|member|customer|patient|student|employee|child)_age|age_(years|group)|years_old)\b|[\"']age[\"']|\bage\s+(small|tiny)?int(eger)?\b|生年月日|年齢"), ("公的な番号", r"\b(ssn|my_number|passport(_no)?|driver_?licen[cs]e)\b|マイナンバー|個人番号"),
        ("支払いの情報", r"\b(credit_card|card_number|cvv|iban|bank_account)\b|クレジットカード|口座番号"), ("位置", r"\b(latitude|longitude|geolocation|gps)\b|位置情報")]
 TELEMETRY = re.compile(r"\b(pyperclip|navigator\.clipboard|clipboard\.(write|copy)|sentry_sdk|@sentry|mixpanel|amplitude|segment\.com|analytics\.js|google-analytics|googletagmanager|gtag\(|posthog|hotjar|datadog|newrelic|appinsights)\b", re.I)
 
 
 LLM_TOKEN = re.compile(r"(max|num|n|total|input|output|cache|cached|used|remaining|prompt|completion)_?tokens?\b|\btokens\b|tokens?\(|token_count|token数|トークン", re.I)
+
+
+AGE_BARE = re.compile(r"(?<![\w.])age(?!\w)", re.I)
+AGE_VALUE = re.compile(r"(?<![\w.])age\s*(?:[:=]\s*(?:int\b|\d)|\s+int(?:eger)?\b)", re.I)
+AGE_ELAPSED = re.compile(r"\b(now|mtime|ctime|atime|time|timestamp|sec(onds?)?|delta|elapsed|ttl|expire\w*|cache)\b|\bstart\b", re.I)
+AGE_PERSON = re.compile(r"\b(user|person|member|customer|patient|student|employee|child|birth\w*|name)\b|氏名|生年月日", re.I)
+
+
+def age_hits(lines: list) -> int:
+    """素の age が人の年齢を指す行の数。経過の時間（age = now - mtime）は数えない。
+    整数の代入か型の宣言、または前後 3 行に人を示す語がある行だけ数える（線引きは推測）。"""
+    n = 0
+    for i, line in enumerate(lines):
+        if not AGE_BARE.search(line) or AGE_ELAPSED.search(line):
+            continue
+        if AGE_VALUE.search(line) or AGE_PERSON.search("\n".join(lines[max(0, i - 3):i + 4])):
+            n += 1
+    return n
 
 
 def secret_word(bare: str) -> bool:
@@ -55,6 +73,14 @@ def secret_word(bare: str) -> bool:
     if words <= {"token"} and LLM_TOKEN.search(bare):
         return False
     return True
+
+
+def logs_secret(ext: str, line: str, bare: str) -> bool:
+    """出力の呼び出しと鍵の語が、同じ文にあるか。シェルは ; && || | で文が分かれるので、
+    `cat token.txt; echo "rc=$?"` のように、別の文にある鍵の語を echo の出力と数えない（B-053）。"""
+    if ext not in (".sh", ".bash"):
+        return bool(LOG_CALL.search(line)) and secret_word(bare)
+    return any(LOG_CALL.search(seg) and secret_word(seg) for seg in re.split(r"&&|\|\||[;|&]", bare))
 
 
 def doc_file(rel: str) -> bool:
@@ -95,7 +121,7 @@ def scan_text(rel: str, text: str, test: bool = False) -> list:
         if line_ignored(line) or re.match(r"\s*(#|//|\*|/\*)", line):
             continue
         bare = strip_strings(line)
-        if ext in CODE and LOG_CALL.search(line) and secret_word(bare) and not re.search(r"\b(len|mask|redact|\*\*\*|hidden|\[REDACTED\])", line, re.I):
+        if ext in CODE and logs_secret(ext, line, bare) and not re.search(r"\b(len|mask|redact|\*\*\*|hidden|\[REDACTED\])", line, re.I):
             out.append(Finding("重大", rel, i + 1, "I04", "鍵やパスワードを出力している（記録や画面に残る）", "出さない。要るなら長さか末尾 4 文字だけ"))
         doc_sev = "注意" if doc_file(rel) else "重大"  # 文書の中は例が多い。例なら行末に secret-leak-check: ignore
         if URL_KEY.search(line) and "secret-leak-check: ignore" not in line:
@@ -123,7 +149,7 @@ def scan_text(rel: str, text: str, test: bool = False) -> list:
     if not test and (ext in CODE or ext in (".sql", ".csv", ".json", ".yaml", ".yml", ".prisma", ".graphql")):
         head = "\n".join(lines[:1] if ext == ".csv" else lines)
         for name, rx in PII:
-            n = len(re.findall(rx, head, re.I))
+            n = len(re.findall(rx, head, re.I)) + (age_hits(head.splitlines()) if name == "生年月日・年齢" else 0)
             if n:
                 out.append(Finding("情報", rel, 0, "I09", f"扱っている個人情報: {name}（{n} 箇所）", "保存先・期間・暗号化を README の「情報の扱い」に書く"))
     return out

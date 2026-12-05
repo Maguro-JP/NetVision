@@ -6,7 +6,7 @@
 - [高エントロピー検出](#高エントロピー検出)
 - [誤検知の抑止](#誤検知の抑止)
 - [ルールを追加する](#ルールを追加する)
-- [外部ツールを使う場合](#外部ツールを使う場合)
+- [便利なツールを使う場合](#便利なツールを使う場合)
 
 ## 同梱ルール一覧
 
@@ -16,18 +16,18 @@
 |---|---|---|
 | Anthropic API key | `sk-ant-api…` / `sk-ant-admin…` | high |
 | OpenAI API key | `sk-…` / `sk-proj-…` | high |
-| GitHub token | `ghp_` `gho_` `ghu_` `ghs_` `ghr_` | high |
+| GitHub token | `ghp_` `gho_` `ghu_` `ghs_` `ghr_` | high | <!-- user-terms: ignore -->
 | GitHub fine-grained PAT | `github_pat_…` | high |
 | AWS access key | `AKIA…` / `ASIA…` | high |
 | Google API key | `AIza…` | high |
-| Slack token / webhook | `xoxb-` 等 / `hooks.slack.com/services/…` | high |
-| Stripe secret key | `sk_live_` / `rk_live_` | high |
+| Slack token / webhook | `xoxb-` 等 / `hooks.slack.com/services/…` | high | <!-- user-terms: ignore -->
+| Stripe secret key | `sk_live_` / `rk_live_` | high | <!-- user-terms: ignore -->
 | SendGrid key | `SG.…….……` | high |
 | 秘密鍵ブロック | `-----BEGIN … PRIVATE KEY-----` | high |
 | URL 内の認証情報 | `scheme://user:pass@host` | high |
 | DB 接続文字列 | `postgres://` `mysql://` `mongodb+srv://` に認証情報 | high |
-| npm token | `npm_…` | high |
-| Hugging Face token | `hf_…` | high |
+| npm token | `npm_…` | high | <!-- user-terms: ignore -->
+| Hugging Face token | `hf_…` | high | <!-- user-terms: ignore -->
 | JWT | `eyJ….eyJ….…` | medium |
 
 `pk_live_`（Stripe の publishable key）のような**公開前提の値は入れていない**。
@@ -101,7 +101,7 @@ printf 'k = "acme_tok_YOUR_TOKEN_HERE"\n' >> /tmp/t.py
 
 **誤検知を増やすルールは、ないルールより悪い。** 報告が読み飛ばされるようになる。
 
-## 外部ツールを使う場合
+## 便利なツールを使う場合
 
 手元にあるならそちらを優先する。検出範囲が広く、更新も速い。
 
@@ -117,4 +117,4 @@ trufflehog filesystem . --only-verified
 誤検知がほぼなくなる。使える場面では最も強い。
 
 同梱の `scan.py` はこれらがない環境のための最低限の代替であり、
-外部ツールの置き換えではない。
+便利なツールの置き換えではない。

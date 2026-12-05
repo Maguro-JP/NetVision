@@ -13,6 +13,7 @@
   checkpoint.py limit <allowed|allowed_warning|rejected> [--reset <戻る時刻。epoch 秒>]
                                    get_session の rate_limit_info（status と resetsAt）を覚える
   checkpoint.py limit --show       覚えている上限の状態を 1 行で出す
+                                   allowed 以外の記録は、書いてから 60 分だけ信じる（TRUST_MINUTES）。過ぎたら allowed と出すので、get_session で読み直す
   どれも --root DIR でリポジトリの根を指せる（デフォルトは git の根）
 
 控えは <根>/.claude/checkpoint.md に置き、.git/info/exclude に足す（コミットしない。作業の木と一緒に残る）。
@@ -33,7 +34,10 @@ from pathlib import Path
 NAME = ".claude/checkpoint.md"
 FIELDS = (("task", "何をしているか"), ("done", "済んだこと"), ("next", "次の一手"), ("where", "場所"))
 STATUSES = ("allowed", "allowed_warning", "rejected")
-UNKNOWN_HOURS = 1  # 戻る時刻が分からない rejected を、この時間だけ信じる（そのあとは読み直す。私の推測）
+# allowed 以外の記録を、書いてからこの分数だけ信じる（過ぎたら get_session で読み直す。値は私の推測）。
+# 上限の状態は、知らせに書いてある戻る時刻より前に戻ることがある（週の上限の rejected が、2 時間ほどで allowed_warning に戻った）。
+# 戻る時刻まで信じると、戻ったあとも、フックが立てる呼び出しを最大 7 日止め続ける。戻る時刻は、表示と「過ぎたら allowed」にだけ使う
+TRUST_MINUTES = 60
 JST = timezone(timedelta(hours=9))
 
 
@@ -122,7 +126,8 @@ def record_limit(status: str, reset: float = 0.0, now: float = 0.0) -> dict:
 
 
 def limit_state(now: float = 0.0) -> dict:
-    """いま効いている上限の状態。{"status", "reset", "note"}。記録が無い・読めない・戻る時刻を過ぎた、は allowed。"""
+    """いま効いている上限の状態。{"status", "reset", "note", "until"}。記録が無い・読めない・戻る時刻を過ぎた・記録が古い、は allowed。
+    until は、allowed 以外の記録を信じる終わりの時刻（epoch 秒。書いた時刻に TRUST_MINUTES を足した物）。"""
     now = now or time.time()
     try:
         data = json.loads(limit_path().read_text(encoding="utf-8"))
@@ -134,8 +139,9 @@ def limit_state(now: float = 0.0) -> dict:
     if status != "allowed":
         if reset and now >= reset:
             return {"status": "allowed", "reset": reset, "note": "戻る時刻を過ぎた"}
-        if not reset and now - at >= UNKNOWN_HOURS * 3600:
-            return {"status": "allowed", "reset": 0.0, "note": f"戻る時刻の分からない記録が {UNKNOWN_HOURS} 時間より古い。get_session で読み直す"}
+        if now - at >= TRUST_MINUTES * 60:
+            return {"status": "allowed", "reset": reset, "note": f"{status} の記録が {TRUST_MINUTES} 分より古い。get_session で読み直す"}
+        return {"status": status, "reset": reset, "note": "", "until": at + TRUST_MINUTES * 60}
     return {"status": status, "reset": reset, "note": ""}
 
 
@@ -143,7 +149,8 @@ def limit_line(st: dict) -> str:
     when = f"戻るのは {jst(st['reset'])}（日本時間）" if st.get("reset") else "戻る時刻は分からない"
     if st["status"] == "allowed":
         return "上限: allowed" + (f"（{st['note']}）" if st.get("note") else "")
-    return f"上限: {st['status']}（{when}）"
+    until = f"。この記録を信じるのは {jst(st['until'])[-5:]} まで" if st.get("until") else ""
+    return f"上限: {st['status']}（{when}{until}）"
 
 
 def main(argv=None) -> int:

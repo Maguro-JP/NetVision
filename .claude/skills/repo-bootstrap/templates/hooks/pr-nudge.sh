@@ -13,7 +13,11 @@ except Exception:
     sys.exit(0)
 tool = d.get("tool_name", "")
 cmd = str(d.get("tool_input", {}).get("command", ""))
-hit = ("create_pull_request" in tool) or (tool == "Bash" and re.search(r"\bgh pr create\b|\bgit push\b", cmd))
+# ヒアドキュメントと引用符の中は、動くコマンドではなく文章なので外す。文に書いた git push で知らせないため（B-052）
+HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n[ \t]*\1[ \t]*(?=\n|$)", re.S)
+QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+run = QUOTED.sub("", HEREDOC.sub("", cmd))
+hit = ("create_pull_request" in tool) or (tool == "Bash" and re.search(r"\bgh pr create\b|\bgit push\b", run))
 if not hit:
     sys.exit(0)
 msg = ("PR を作った、または push した。solo-pr-flow の判定に入る。"

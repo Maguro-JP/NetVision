@@ -4,8 +4,10 @@
 確かめること:
   - long-dev・auto-dev のサイクルで、動いているエージェントが 0 本のまま終えるターンを差し戻し、1 本でも動いていれば通す
   - 人がほかの話をしたターン、マーカーの無いリポジトリ、決まった理由の「立てない」の行では通す
-  - squad.py --check が 1 なら、エージェントが動いていても差し戻す（理由が上限か停止なら通す）
-  - 顔ぶれに、バグ探しと改善と、担当の無い各件に 1 本ずつの担当が入り、どれも裏（run_in_background）と worktree で立つ形になっている。上限に当たっていれば 0 本
+  - ユーザーの指示から続く作業は、通知で起きたターンでも見ない。サイクルの起動から続くターンは差し戻す
+  - 理由が上限の「立てない」の行は、そのターンに親が実装した跡（編集、commit、push）か、止められた層を書いた ❌ の行があるときだけ通す
+  - squad.py --check が 1 なら、エージェントが動いていても差し戻す（理由が停止のときと、上限で親が引き取って直したときは通す）
+  - 顔ぶれに、バグ探しと改善と、担当の無い各件に 1 本ずつの担当が入り、どれも裏（run_in_background）と worktree で立つ形になっている。上限に当たっていれば 0 本で、親が自分で実装を続けると出す。上限に近いときは本数を絞るが、開発の 1 本を残す
   - バグ探しに渡す文に、open の Issue を読む手順（読む、帳簿に写す、Issue には書かない、読んだ記録は親が残す）が入っている
 """
 
@@ -50,6 +52,15 @@ def say(text):
     return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
 
 
+def used(i, name, **inp):
+    """親が自分でツールを使った 1 回（呼び出しと、その結果）。"""
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"toolu_u{i}", "name": name, "input": inp}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"toolu_u{i}", "content": "ok"}]}}]
+
+
+LIMIT_LINE = "🔵 エージェント: 立てない（上限。親が自分で実装を続ける）"
+
+
 class Gate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -91,10 +102,37 @@ class Gate(unittest.TestCase):
         (self.root / ".claude" / "quiet").unlink()
         self.assertEqual(self.gate([human(ROUTINE), say("★")])[0], 0)
 
+    def test_turns_that_continue_what_the_user_asked_pass(self):
+        # ユーザーの指示から続く作業は、通知で起きたターンでも見ない（ユーザーの一言が先）
+        asked = [human(ROUTINE), finished(9), human("B-048 を直して。担当を着けて"), say("🔵 担当を裏で動かしています"), finished(8), say("★ 取り込みました")]
+        self.assertEqual(self.gate(asked)[0], 0)
+        # サイクルの起動から続くターンは、通知で起きても、今まで通り差し戻す。区切りの無い記録も同じ
+        self.assertEqual(self.gate([human("B-048 を直して"), human(ROUTINE), say("🔵"), finished(8), say("★ 取り込みました")])[0], 2)
+        self.assertEqual(self.gate([finished(8), say("★ 取り込みました")])[0], 2)
+
+    def test_limit_reason_needs_the_parent_to_implement(self):
+        # 上限は、実装を止める理由にならない。立てないなら、親がそのターンに自分で実装している
+        code, err = self.gate([human(ROUTINE), say(LIMIT_LINE)])
+        self.assertEqual(code, 2)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        for word in ("親が自分で実装", "❌ できない"):
+            self.assertIn(word, err)
+        self.assertEqual(self.gate([human(ROUTINE), *used(1, "Read", file_path="a.py"), *used(2, "Bash", command="git status"), say(LIMIT_LINE)])[0], 2)
+        self.assertEqual(self.gate([human(ROUTINE), *used(1, "Edit", file_path="a.py", old_string="a", new_string="b"), say(LIMIT_LINE)])[0], 0)
+        self.assertEqual(self.gate([human(ROUTINE), *used(1, "Bash", command="git commit -q -F /tmp/msg.txt"), say(LIMIT_LINE)])[0], 0)
+        # 止められて実装できなかったターンは、止められた層を書いた行で通す
+        self.assertEqual(self.gate([human(ROUTINE), say(LIMIT_LINE + "\n❌ できない: classifier。Edit と Bash を 1 回ずつ試した")])[0], 0)
+        # 落ちた検査を知らせる ❌ の行は、止められた層を書いた行ではないので通さない
+        self.assertEqual(self.gate([human(ROUTINE), say(LIMIT_LINE + "\n❌ 落ちた: precheck は 61/62")])[0], 2)
+        # サイクルの終わりの行は、今まで通り、それだけで通る
+        self.assertEqual(self.gate([human(ROUTINE), say("🔵 エージェント: 立てない（サイクルの終わり。残りは無い）")])[0], 0)
+
     def test_escape_needs_a_known_reason(self):
         self.assertEqual(self.gate([human(ROUTINE), say("🔵 エージェント: 立てない（サイクルの終わり。残りは無い）")])[0], 0)
         self.assertEqual(self.gate([human(ROUTINE), say("❌ auto-dev 停止: 期限に達した")])[0], 0)
         self.assertEqual(self.gate([human(ROUTINE), say("🔵 エージェント: 立てない（面倒）")])[0], 2)
+        # 変わりが無いことは、立てない理由にならない（常にエージェントを稼働させる）
+        self.assertEqual(self.gate([human(ROUTINE), say("🔵 エージェント: 立てない（変わりなし）")])[0], 2)
 
     def test_unassigned_bug_is_sent_back_even_with_agents(self):
         squad = self.root / ".claude" / "skills" / "bug-squad" / "scripts"
@@ -103,7 +141,8 @@ class Gate(unittest.TestCase):
         code, err = self.gate([human(ROUTINE), *launch(1), say("★")])
         self.assertEqual(code, 2)
         self.assertIn("B-007", err)
-        self.assertEqual(self.gate([human(ROUTINE), *launch(1), say("🔵 エージェント: 立てない（上限。15 時に戻る）")])[0], 0)
+        self.assertEqual(self.gate([human(ROUTINE), *launch(1), say(LIMIT_LINE)])[0], 2)  # 上限でも、親が引き取って直す
+        self.assertEqual(self.gate([human(ROUTINE), *launch(1), *used(1, "Write", file_path="test_save.py", content="…"), say(LIMIT_LINE)])[0], 0)
         self.assertEqual(self.gate([human(ROUTINE), *launch(1), say("🔵 担当: ユーザーが B-007 は後でよいと言った")])[0], 0)
         self.assertEqual(self.gate([human(ROUTINE), *launch(1), say("🔵 エージェント: 立てない（サイクルの終わり）")])[0], 2)
         # bug-squad の squad_gate.py が同じターンを差し戻すなら、こちらは黙る（同じターンに 2 行出さない）
@@ -157,9 +196,18 @@ class Plan(unittest.TestCase):
             self.assertIn(words, hunt)
 
     def test_limit_and_running(self):
-        self.assertEqual(self.plan("--limit", "rejected")["start"], [])
-        warn = self.plan("--limit", "allowed_warning", "--max", "8")
-        self.assertEqual([m["役"] for m in warn["start"]], ["バグ探し", "バグ修正"])
+        task = ("--task", "保存の画面 | app/save.py | 12 | 保存の画面を作る")
+        rejected = self.plan("--limit", "rejected", *task)
+        self.assertEqual(rejected["start"], [])
+        notes = "\n".join(rejected["notes"])
+        self.assertIn("親が自分で実装を続ける", notes)  # 立てられないあいだも、実装は止めない
+        for word in ("待つ", "予約"):
+            self.assertNotIn(word, notes)
+        # 上限に近いあいだも、開発（実装）を落とさない。バグの担当の次に、開発の 1 本を残す
+        warn = self.plan("--limit", "allowed_warning", "--max", "8", *task)
+        self.assertEqual([m["役"] for m in warn["start"]], ["バグ修正", "開発"])
+        self.assertEqual(warn["start"][0]["id"], "B-007")
+        self.assertEqual([m.get("id") or m["役"] for m in warn["later"]], ["B-009", "改善", "バグ探し"])
         self.assertEqual(len(self.plan("--max", "3", "--running", "2")["start"]), 1)
         skipped = self.plan("--max", "8", "--skip", "バグ探し,改善")
         self.assertNotIn("バグ探し", [m["役"] for m in skipped["start"]])

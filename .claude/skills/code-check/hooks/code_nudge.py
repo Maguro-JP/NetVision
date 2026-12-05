@@ -79,6 +79,21 @@ def ruff_s(path: Path) -> list:
     return out
 
 
+def outside_any_repo(path: Path) -> bool:
+    """どのリポジトリにも入っていないファイルか（私の推測: 一時の置き場のスクリプトは出す物ではない）。
+    git が無い、判定に失敗した、のときは偽にして、今まで通り見る（見ない側には倒さない）。"""
+    git = shutil.which("git")
+    if not git:
+        return False
+    try:
+        r = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=path.parent, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if r.returncode == 0:
+        return False
+    return "not a git repository" in r.stderr
+
+
 def main() -> int:
     if os.environ.get("CODE_CHECK_OFF") == "1":
         return 0
@@ -90,6 +105,8 @@ def main() -> int:
         return 0
     path = Path(str((d.get("tool_input") or {}).get("file_path") or ""))
     if not path.name or path.suffix.lower() not in EXT or not path.is_file():
+        return 0
+    if outside_any_repo(path):
         return 0
     rel = path.name
     try:

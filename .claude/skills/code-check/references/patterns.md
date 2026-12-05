@@ -38,7 +38,9 @@
 | V17 | except して pass、catch して空 | 不具合が黙って消える | 記録するか、型を絞る | B110 |
 | V18 | 入力の検査を assert で | -O で消える | if で検査して例外 | B101 |
 | V19 | git の --no-verify | フックの検査を飛ばす | フックを通す | 決まり |
-| V20 | 鍵やパスワードの直書き | 漏れる | 環境変数か保管庫。push 済みならローテート | B105、B106 |
+| V20 | 鍵やパスワードの直書き | 漏れる | 環境変数か保管庫。push 済みならローテート | B105〜B107 |
+| V21 | 細工した XML を読む（defusedxml を読み込むファイルは除く） | 外部実体や巨大な展開で落ちる、漏れる | defusedxml を使う | B313〜B319 |
+| V22 | timeout の無い requests と httpx の呼び出し | 相手が返さないと止まる | timeout を渡す | B113 |
 | D01、D02 | 依存の脆弱性（pip-audit、npm audit） | 知られた穴 | 版を上げる（vuln-watch の bump.py） | advisory |
 
 ## 情報の扱いや漏洩（info_scan.py、I 番号）

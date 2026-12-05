@@ -15,7 +15,7 @@
 - openssl（通信の土台）
 - fastapi（サーバー）
 - uvicorn（サーバー）
-- pytorch（絵の模型）
-- diffusers（絵の模型）
-- llama.cpp（言葉の模型）
+- pytorch（絵のモデル）
+- diffusers（絵のモデル）
+- llama.cpp（言葉のモデル）
 - claude code（開発の道具）

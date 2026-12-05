@@ -279,6 +279,10 @@ class Odd(Base):
 
 
 class Memory(Base):
+    def setUp(self):
+        super().setUp()
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)  # フックは git の作業の木の中のファイルだけ見る（B-054）
+
     def write(self, path, content, transcript=None, original=None, name="Write", session="s1", **env):
         p = {"session_id": session, "hook_event_name": "PostToolUse", "tool_name": name,
              "tool_input": {"file_path": str(self.root / path), "content": content} if name == "Write" else
@@ -287,6 +291,14 @@ class Memory(Base):
         if transcript:
             p["transcript_path"] = transcript
         return self.context(self.run_hook("memory_nudge.py", p, **env))
+
+    def test_file_outside_any_repository_is_silent(self):
+        # 一時の置き場のスクリプトは出す物ではない（B-054）。git の作業の木の中なら、これまで通り知らせる
+        loose = Path(self.tmp.name) / "loose"
+        loose.mkdir()
+        self.assertEqual(self.write(str(loose / "tmp.py"), "import requests\n"), "")
+        (self.root / "src").mkdir()
+        self.assertIn("記憶で書いている", self.write("src/tmp2.py", "import requests\n"))
 
     def test_new_outside_import_without_lookup(self):
         msg = self.write("src/app.py", "import os\nimport requests\n")

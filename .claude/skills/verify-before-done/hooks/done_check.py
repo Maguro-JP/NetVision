@@ -15,9 +15,10 @@
 
 環境変数:
   DONE_CHECK_OFF=1        止める
-  DONE_CHECK_STATE=dir    数の保持先（既定は ~/.claude/state/verify-before-done）
+  DONE_CHECK_STATE=dir    数と、前の Stop で見た所の控え（seen-<session_id>.json）の保持先（既定は ~/.claude/state/verify-before-done）
 """
 
+import hashlib
 import json
 import os
 import re
@@ -92,6 +93,7 @@ PLAN = re.compile(r"(?:し|やり|進め|配り|通し|残し|作り|直し|見|
 FUTURE = re.compile(r"来たら|届いたら|出たら|通ったら|落ちたら|終わったら|終えたら|済んだら|できたら|分かったら|わかったら|揃ったら|戻ったら|来次第|次第|あとで|後で|のあと(?:で|に)?|その後|これから|次に|続けて|引き続き")
 PUSHBACK = re.compile(r"しかし|ただし|とはいえ|おすすめしません|お勧めしません|の方が良い|のほうが良い|べきではない|やめた方が|やめたほうが|反対です|賛成できません|AI の判断で|私の判断で")
 OUT_LIMIT = 400_000  # 照合するツールの出力の上限（文字）
+SEEN_DAYS = 7  # 前の Stop で見た所の控えを残す日数（私の推測）。これより古い控えは、控えを書くときに消す
 
 
 def text_of(c) -> str:
@@ -134,9 +136,12 @@ def passed(outs: list) -> bool:
 
 
 def this_turn(path: str):
-    """(自分の文, 人の発言, 呼んだツールの名前, ツールの出力の並び)。最後の人の発言から後だけ。"""
-    texts, user, tools, outs = [], "", set(), []
-    for line in open(path, encoding="utf-8", errors="replace"):
+    """(自分の文, 人の発言, 呼んだツールの名前, ツールの出力の並び, 人の発言の位置)。最後の人の発言から後だけ。
+
+    人の発言の位置は、transcript の中の行の番号（人の発言が無ければ -1）。同じ文の発言でも、別のターンと見分けるために返す。
+    """
+    texts, user, tools, outs, at = [], "", set(), [], -1
+    for i, line in enumerate(open(path, encoding="utf-8", errors="replace")):
         try:
             e = json.loads(line)
         except ValueError:
@@ -146,7 +151,7 @@ def this_turn(path: str):
             if isinstance(c, str) or not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
                 if NOT_HUMAN.search(text_of(c)):
                     continue  # 通知や差し戻しは人の発言ではない。ターンの始まりに数えず、証拠も消さない
-                texts, tools, outs = [], set(), []
+                texts, tools, outs, at = [], set(), [], i
                 user = text_of(c)
             else:
                 outs.append(result_text(c))
@@ -160,7 +165,65 @@ def this_turn(path: str):
         t = text_of(c)
         if t.strip():
             texts.append(t)
-    return texts, user, tools, recent(outs)
+    return texts, user, tools, recent(outs), at
+
+
+def seen_file(session_id: str):
+    """前の Stop で見た所の控えの場所。session_id が無ければ None。"""
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", str(session_id or ""))[:40]
+    if not sid:
+        return None
+    base = os.environ.get("DONE_CHECK_STATE")
+    root = Path(base) if base else Path.home() / ".claude" / "state" / "verify-before-done"
+    return root / f"seen-{sid}.json"
+
+
+def turn_key(user: str, at: int) -> str:
+    """どのターンの控えかを見分ける鍵。人の発言の位置と、文のハッシュ。文そのものは残さない。"""
+    return f"{at}:{hashlib.sha256(user.encode('utf-8', 'replace')).hexdigest()[:16]}"
+
+
+def seen_count(session_id: str, key: str, total: int) -> int:
+    """前の Stop までに見た自分の文の件数。
+
+    経過の行と予定の行は、これより後の文だけを見る。1 回差し戻した行を、人の発言が来るまで、あとの Stop のたびに差し戻さないため。
+    控えが無い・壊れている・別のターンの物・今の件数より多いときは 0 を返して、全部の文を見る（見ない側に倒さない）。
+    """
+    f = seen_file(session_id)
+    if f is None:
+        return 0
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(d, dict) or d.get("turn") != key:
+        return 0
+    n = d.get("count")
+    if type(n) is not int or not 0 <= n <= total:
+        return 0
+    return n
+
+
+def remember(session_id: str, key: str, count: int) -> None:
+    f = seen_file(session_id)
+    if f is None:
+        return
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"turn": key, "count": count}), encoding="utf-8")
+    except OSError:
+        pass
+    # 控えはセッションごとに 1 つ増える。終わったセッションの物を残さないよう、古い控えだけを消す（ほかのファイルには触らない）
+    try:
+        old = time.time() - SEEN_DAYS * 86400
+        for g in f.parent.glob("seen-*.json"):
+            try:
+                if g != f and g.stat().st_mtime < old:
+                    g.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def record(session_id: str, row: dict) -> None:
@@ -204,17 +267,21 @@ def main() -> int:
         d = json.load(sys.stdin)
     except ValueError:
         return 0
-    if d.get("stop_hook_active"):
-        return 0
     path = d.get("transcript_path")
     if not path or not os.path.isfile(path):
         return 0
     try:
-        texts, user, tools, outs = this_turn(path)
+        texts, user, tools, outs, at = this_turn(path)
     except OSError:
+        return 0
+    key = turn_key(user, at)
+    if d.get("stop_hook_active"):
+        remember(d.get("session_id", ""), key, len(texts))  # 差し戻しのあとに足した行は、見終えた扱いにする
         return 0
     if not texts:
         return 0
+    seen = seen_count(d.get("session_id", ""), key, len(texts))
+    remember(d.get("session_id", ""), key, len(texts))
     out = "\n".join(outs)
     green = passed(outs)
     text = "\n".join(texts)
@@ -229,9 +296,10 @@ def main() -> int:
     corrected = bool(CORRECTION.search(user or ""))
     directives = sum(1 for p in re.split(r"[\s。]+", user or "") if p and IMPERATIVE.search(p)) if len(user or "") <= 400 else 0
     marked = sum(1 for l in lines if l[0] in "★⭐↩⏎")
-    plan = sum(1 for l in lines if l[0] in MARKS and PLAN.search(l))
-    future = future_plans(lines)
-    progress = [l for l in lines if l[0] in MARKS and PROGRESS.search(l)]
+    said_now = [l.strip() for l in "\n".join(texts[seen:]).splitlines() if l.strip()]
+    plan = sum(1 for l in said_now if l[0] in MARKS and PLAN.search(l))
+    future = future_plans(said_now)
+    progress = [l for l in said_now if l[0] in MARKS and PROGRESS.search(l)]
     uncovered = directives >= 2 and marked == 0 and not UNDONE.search(text)
     pushback = [l for l in lines if PUSHBACK.search(strip_quotes(l)) and "権限" not in l] if corrected else []
     # 完了の語を、このターンのツールの出力と照合する

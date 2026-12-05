@@ -11,11 +11,26 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 BROWSER = re.compile(r"webbrowser\.open|xdg-open\s+['\"]?https?://|\bstart\s+['\"]?https?://|\bopen\s+['\"]?https?://|https?://[^\s）)]+[^\n]{0,12}(?:を開(?:い|く|け)|にアクセス)|ブラウザー?で開")
 CLI = re.compile(r"argparse\.ArgumentParser\(|@click\.command|typer\.Typer\(|@app\.command")
 SKIP = re.compile(r"(^|/)(tests?|tools|scripts|\.claude|\.github|docs/knowledge|node_modules)(/|$)")
+
+
+def outside_any_repo(path: str) -> bool:
+    """どのリポジトリにも入っていないファイルか（私の推測: 一時の置き場のスクリプトは出す物ではない）。
+    git が無い、判定に失敗した、のときは偽にして、今まで通り見る（見ない側には倒さない）。"""
+    git = shutil.which("git")
+    if not git:
+        return False
+    try:
+        r = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=os.path.dirname(os.path.abspath(path)), capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode != 0 and "not a git repository" in r.stderr
 
 
 def main() -> int:
@@ -33,7 +48,7 @@ def main() -> int:
     for e in ti.get("edits") or []:
         texts.append(str((e or {}).get("new_string") or ""))
     text = "\n".join(texts)
-    if not text.strip() or SKIP.search(path):
+    if not text.strip() or SKIP.search(path) or (path and outside_any_repo(path)):
         return 0
     notes = []
     m = BROWSER.search(text)

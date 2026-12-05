@@ -22,6 +22,16 @@ HOOK = HERE.parent / "hooks" / "limit_gate.py"
 # 上限で担当が止まったときに、親のターンを始めた知らせの文（本物の形。ID は伏せた）
 NOTICE = ("<task-notification><status>failed</status><summary>Agent \"担当\" failed: Agent terminated early due to an API error: "
           "You've hit your weekly limit · resets Dec 11, 3pm (UTC) (error type rate_limit, HTTP 429)</summary></task-notification>")
+ROUTINE = "o/r の long-dev。今日の日付（JST）で次を順にやる。\n1. 報告\n2. まとめ\n3. 開発"
+
+
+def human(text):
+    return {"type": "user", "origin": {"kind": "human"}, "message": {"content": text}}
+
+
+def notified():
+    return {"type": "user", "origin": {"kind": "task-notification"}, "message": {"content":
+            "<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>toolu_a1</tool-use-id>\n<status>completed</status>\n</task-notification>"}}
 
 
 class Base(unittest.TestCase):
@@ -45,6 +55,18 @@ class Base(unittest.TestCase):
         r = subprocess.run([sys.executable, "-I", str(HOOK)], input=text, capture_output=True, text=True, env=self.env)
         return r.returncode, r.stdout, r.stderr
 
+    def spawn(self, rows, tool="Agent", marker=True):
+        """会話の記録（rows）の続きで、エージェントかセッションを立てる呼び出しをフックに通す。marker は、自律のサイクルのマーカー（.claude/quiet）。"""
+        quiet = self.root / ".claude" / "quiet"
+        if marker:
+            quiet.parent.mkdir(exist_ok=True)
+            quiet.write_text("long-dev\n", encoding="utf-8")
+        elif quiet.exists():
+            quiet.unlink()
+        t = Path(self.tmp.name) / "t.jsonl"
+        t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        return self.hook({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {}, "transcript_path": str(t)})
+
 
 class Checkpoint(Base):
     def test_saved_note_is_shown_until_cleared_and_never_committed(self):
@@ -67,34 +89,83 @@ class Checkpoint(Base):
         self.assertNotEqual(self.run_script("save", "--task", "何か")[0], 0)
         self.assertFalse((self.root / checkpoint.NAME).exists())
 
-    def test_rejected_limit_holds_until_the_reset_time(self):
+    def test_rejected_limit_is_trusted_for_a_while_only(self):
+        # 上限の状態は、戻る時刻より前に戻ることがある。古い記録を戻る時刻まで信じると、戻ったあとも立てる呼び出しを止め続ける
         os.environ["AUTO_DEV_STATE"] = self.env["AUTO_DEV_STATE"]
         try:
             now = time.time()
-            checkpoint.record_limit("rejected", now + 3600, now)
+            trust = checkpoint.TRUST_MINUTES * 60
+            checkpoint.record_limit("rejected", now + 600, now)
             self.assertEqual(checkpoint.limit_state(now + 60)["status"], "rejected")
-            self.assertEqual(checkpoint.limit_state(now + 3601)["status"], "allowed")  # 戻る時刻を過ぎたら、立ててよい
-            checkpoint.record_limit("rejected", 0, now)  # 戻る時刻が分からない記録は、決めた時間だけ信じる
-            self.assertEqual(checkpoint.limit_state(now + 60)["status"], "rejected")
-            self.assertEqual(checkpoint.limit_state(now + checkpoint.UNKNOWN_HOURS * 3600 + 1)["status"], "allowed")
+            self.assertEqual(checkpoint.limit_state(now + 601)["status"], "allowed")  # 戻る時刻を過ぎたら、立ててよい
+            for reset in (now + 7 * 86400, 0):  # 戻る時刻が 7 日先でも、分からなくても、信じるのは書いてから決めた時間だけ
+                checkpoint.record_limit("rejected", reset, now)
+                self.assertEqual(checkpoint.limit_state(now + trust - 60)["status"], "rejected")
+                stale = checkpoint.limit_state(now + trust + 1)
+                self.assertEqual(stale["status"], "allowed")
+                self.assertIn("get_session", stale["note"])  # 古い記録は、読み直すように言う
         finally:
             os.environ.pop("AUTO_DEV_STATE", None)
 
 
 class LimitGate(Base):
-    def test_limit_notice_is_remembered_and_spawning_is_stopped(self):
-        # 上限で止まった知らせを受けたら、エージェントとセッションを立てる呼び出しを止める。ほかのツールは止めない
+    def test_limit_notice_is_remembered_and_spawning_is_stopped_in_the_cycle(self):
+        # 上限で止まった知らせを受けたら、自律のサイクルの、エージェントとセッションを立てる呼び出しを止める。ほかのツールは止めない
         code, out, _ = self.hook({"hook_event_name": "UserPromptSubmit", "prompt": NOTICE})
         self.assertEqual(code, 0)
         self.assertIn("rejected", out)
         self.assertEqual(len(out.strip().splitlines()), 1)
+        cycle = [human(ROUTINE), notified()]
         for tool in ("Agent", "mcp__Claude_Code_Remote__create_session"):
-            code, _, err = self.hook({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {}})
-            self.assertEqual(code, 2, tool)
+            code, out, err = self.spawn(cycle, tool)
+            self.assertEqual((code, out), (2, ""), tool)
             self.assertEqual(len(err.strip().splitlines()), 1)
         self.assertEqual(self.hook({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}})[0], 0)
-        self.run_script("limit", "allowed")  # get_session で allowed を見て書き戻したら、立ててよい
-        self.assertEqual(self.hook({"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {}})[0], 0)
+        self.run_script("limit", "allowed_warning")  # get_session で戻ったのを見て書き戻したら、立ててよい
+        self.assertEqual(self.spawn(cycle), (0, "", ""))
+
+    def test_work_the_user_asked_for_is_not_stopped(self):
+        # 節約の決まりは、ユーザーが指示した作業を止める理由にならない。注意を 1 行出して通す
+        self.hook({"hook_event_name": "UserPromptSubmit", "prompt": NOTICE})
+        asked = [human(ROUTINE), notified(), human("B-048 を直して。担当を着けて"), notified()]  # 通知で起きたターンも、前の区切りが人の一言
+        for rows, marker in ((asked, True), (asked[2:3], True), ([human(ROUTINE)], False), ([notified()], True)):
+            code, out, err = self.spawn(rows, marker=marker)
+            self.assertEqual((code, err), (0, ""), rows)
+            note = json.loads(out)["hookSpecificOutput"]
+            self.assertEqual(note["hookEventName"], "PreToolUse")
+            self.assertIn("rejected", note["additionalContext"])
+            self.assertEqual(len(note["additionalContext"].strip().splitlines()), 1)
+        # 会話の記録が渡らないときも、止めない（自律のサイクルと分かったときだけ止める）
+        code, out, _ = self.hook({"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {}})
+        self.assertEqual(code, 0)
+        self.assertIn("additionalContext", out)
+        # 人がスラッシュコマンドでサイクルを起動したあとは、自律のサイクル
+        slash = {"type": "user", "message": {"content": "<command-message>auto-dev</command-message>\n<command-name>/auto-dev</command-name>\n<command-args>E=1d</command-args>"}}
+        self.assertEqual(self.spawn([human("README を直して"), slash, notified()])[0], 2)
+
+    def test_stale_record_does_not_stop_the_cycle(self):
+        # 戻る時刻が 7 日先の記録でも、書いてから決めた時間を過ぎたら、自律のサイクルの呼び出しを止めない
+        now = time.time()
+        state = Path(self.env["AUTO_DEV_STATE"])
+        state.mkdir(parents=True)
+        record = {"status": "rejected", "reset": now + 7 * 86400, "at": now - checkpoint.TRUST_MINUTES * 60 + 120}
+        (state / "limit.json").write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(self.spawn([human(ROUTINE)])[0], 2)
+        record["at"] = now - checkpoint.TRUST_MINUTES * 60 - 1
+        (state / "limit.json").write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(self.spawn([human(ROUTINE)]), (0, "", ""))
+
+    def test_no_line_tells_to_wait_or_to_stop_implementing(self):
+        # 上限は、待つ理由にも、実装を止める理由にもならない。立てられないあいだは、親が自分で実装を続ける
+        _, prompt, _ = self.hook({"hook_event_name": "UserPromptSubmit", "prompt": NOTICE})
+        _, _, block = self.spawn([human(ROUTINE)])
+        _, start, _ = self.hook({"hook_event_name": "SessionStart", "source": "resume"})
+        for line in (prompt, block, start):
+            self.assertEqual(len(line.strip().splitlines()), 1, line)
+            self.assertIn("親が自分で実装を続ける", line)
+            self.assertIn("get_session", line)
+            for word in ("待つ", "戻る時刻まで", "立てない"):
+                self.assertNotIn(word, line)
 
     def test_reset_time_is_read_from_the_notice(self):
         now = datetime(2026, 12, 5, 6, 0, tzinfo=timezone.utc).timestamp()

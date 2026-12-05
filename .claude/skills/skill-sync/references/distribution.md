@@ -30,7 +30,7 @@
 ## テンプレートリポジトリ
 
 1. `.claude/skills/` と `.claude/policy/` を入れたリポジトリを作る
-2. GitHub の設定で Template repository を有効にする
+2. GitHub の設定で Template repository を有効にする <!-- user-terms: ignore -->
 3. 以後、新規はそのテンプレートから作る
 
 中身は最小でよい。
@@ -81,7 +81,7 @@ README.md
 
 **public なリポジトリに、全リポジトリへ書き込める PAT を置くこと。**
 Ciel から各リポジトリへ push する形にすると、これが必要になる。
-secret 自体は公開されないが、鍵が漏れたときの被害範囲が最大になる。
+機密情報自体は公開されないが、鍵が漏れたときの被害範囲が最大になる。
 だから配布元を private のリポジトリに分けている。
 
 **PAT を clone の URL に埋めること。** clone が失敗するとトークンが

@@ -21,8 +21,9 @@
                  [--task "<題> | <場所>,<場所> | <手数> | <説明>" ...] [--json OUT] [--md OUT]
   agents.py signals [--root DIR] [--days 7]
 
---limit は get_session の rate_limit_info.status。allowed 以外では、バグの担当（致命的・重い）とバグ探しだけを、2 本までにする。
-rejected（上限に当たった）では何も立てず、待つ（無理に立てない）。
+--limit は get_session の rate_limit_info.status。allowed_warning（上限に近い）では、本数を 2 本までに絞るが、開発（実装）を落とさない。
+並べる順を、バグの担当（致命的、重い、軽い）、開発、改善、バグ探しに替え、開発の 1 本を上限の中に残す（致命的が残っているあいだを除く）。
+rejected（上限に当たった）では何も立てない。待たずに、親が自分で実装を続け、get_session を読み直して戻っていたら立てる。
 --running は、いま動いているエージェントの数。上限から引く。--skip は、このサイクルで既に立てた役（サイクルに 1 本の役を重ねない）。
 --task を渡すと、開発はそれを束に分ける（親が deliverables.md の「残り」を読んで独立した作業に分けた物）。渡さなければ、先頭の未完成の 1 行。
 このスクリプトはエージェントを立てない。立てるのは親（Agent ツール）。外には何も送らない。
@@ -48,7 +49,7 @@ LESSONS = Path(".claude/skills/lessons/LESSONS.md")
 ROLES = ("バグ探し", "改善", "開発")
 # 規模ごとの上限（追跡しているファイルの数 → 同時に動かす本数）。値は私の推測。--max で変えられる
 SIZE_CAP = ((300, 4), (3000, 6), (None, 8))
-WARN_CAP = 2  # 上限に近い（allowed 以外）ときの本数。私の推測
+WARN_CAP = 2  # 上限に近い（allowed_warning）ときの本数。私の推測。絞るのは本数で、開発（実装）は落とさない
 
 
 def load_fanout():
@@ -215,10 +216,11 @@ def plan(root: Path, *, repo: str, branch: str, parent_model: str, limit: str, r
     warn = bool(limit) and limit != "allowed"
     if limit == "rejected":
         total = 0
-        notes.append("上限に当たっている（rate_limit_info.status が rejected）。立てずに、戻る時刻に予約して待つ")
+        notes.append("上限に当たっている（rate_limit_info.status が rejected）。立てない。親が自分で実装を続ける（待たない）。"
+                     "区切りごとに get_session を読み直して、戻っていたら立てる")
     elif warn:
         total = min(total, WARN_CAP)
-        notes.append(f"上限に近い（{limit}）。バグの担当（致命的・重い）とバグ探しだけを {WARN_CAP} 本まで")
+        notes.append(f"上限に近い（{limit}）。{WARN_CAP} 本までに絞る。順は、バグの担当、開発、改善、バグ探し（開発の 1 本を残す）")
     slots = max(0, total - running)
 
     bugs, why = squad_prompts(root)
@@ -228,27 +230,34 @@ def plan(root: Path, *, repo: str, branch: str, parent_model: str, limit: str, r
     by = {s: [f for f in fixers if f["重さ"] == s] for s in ("致命的", "重い")}
     rest = [f for f in fixers if f["重さ"] not in ("致命的", "重い")]
 
-    want = list(by["致命的"])
+    hunt = improve = None
     if "バグ探し" not in skip:
         if (root / BUGS).is_file():
-            want.append({"役": "バグ探し", "説明": "バグ探し", "agent": fanout.agent_call(
-                "バグ探し", hunt_prompt(fanout, repo, branch), *chosen_for(fanout, "普通", parent_model, cfg))})
+            hunt = {"役": "バグ探し", "説明": "バグ探し", "agent": fanout.agent_call(
+                "バグ探し", hunt_prompt(fanout, repo, branch), *chosen_for(fanout, "普通", parent_model, cfg))}
         else:
             notes.append("bug-first の bugs.py が無い。バグ探しは立てない（skill-sync で入れる）")
-    want += by["重い"]
-    if not warn:
-        if "改善" not in skip:
-            want.append({"役": "改善", "説明": "改善", "agent": fanout.agent_call(
-                "改善", improve_prompt(fanout, repo, branch, signals_markdown(collect_signals(root))),
-                *chosen_for(fanout, "難しい", parent_model, cfg))})
-        want += rest
-        if by["致命的"] and "開発" not in skip:
-            notes.append("致命的なバグが残っている。開発は立てない（bug-first: 今の作業を止めて先に直す）")
-        elif "開発" not in skip:
-            dev, note = dev_members(fanout, cfg, root, repo, branch, parent_model, tasks, slots - len(want))
-            want += dev
-            if note:
-                notes.append(note)
+    if "改善" not in skip:
+        improve = {"役": "改善", "説明": "改善", "agent": fanout.agent_call(
+            "改善", improve_prompt(fanout, repo, branch, signals_markdown(collect_signals(root))),
+            *chosen_for(fanout, "難しい", parent_model, cfg))}
+    if warn:
+        # 上限に近いあいだは本数を絞るが、開発（実装）を落とさない。バグの担当を先に並べ、開発の 1 本を上限の中に入れる
+        want = by["致命的"] + by["重い"] + rest
+    else:
+        want = by["致命的"] + [m for m in (hunt,) if m] + by["重い"] + [m for m in (improve,) if m] + rest
+    dev = []
+    if by["致命的"] and "開発" not in skip:
+        notes.append("致命的なバグが残っている。開発は立てない（bug-first: 今の作業を止めて先に直す）")
+    elif "開発" not in skip:
+        dev, note = dev_members(fanout, cfg, root, repo, branch, parent_model, tasks, slots - len(want))
+        if note:
+            notes.append(note)
+    if warn:
+        keep = min(len(want), max(1, total - 1))  # 上限が 2 本なら、バグの担当 1 本の次に開発（上限が 1 本なら、バグの担当が先）
+        want = want[:keep] + dev[:1] + want[keep:] + dev[1:] + [m for m in (improve, hunt) if m]
+    else:
+        want += dev
     return {"repo": repo, "branch": branch, "cap": total, "running": running, "slots": slots,
             "start": want[:slots], "later": want[slots:], "notes": notes}
 
