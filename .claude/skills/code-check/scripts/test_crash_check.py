@@ -33,6 +33,13 @@ class Crash(unittest.TestCase):
         self.assertEqual([x.id for x in f], ["C01"])
         self.assertEqual(f[0].sev, "重大")
 
+    def test_bom_is_not_syntax_error(self):
+        # 先頭の BOM は Python 自身は読める。構文の誤りにしない。BOM と関係の無い誤りは重大のまま
+        bom = chr(0xFEFF)
+        root = make_repo({"a.py": bom + "def f():\n    return 1\n", "b.py": bom + "def f(:\n    pass\n"})
+        f = crash_check.syntax(root, ["a.py", "b.py"], [], [])
+        self.assertEqual([(x.path, x.id) for x in f], [("b.py", "C01")])
+
     def test_clean(self):
         root = make_repo({"a.py": "def f():\n    return 1\n"})
         f, used, missing = crash_check.scan(root, ["a.py"], no_tests=True, no_smoke=True)

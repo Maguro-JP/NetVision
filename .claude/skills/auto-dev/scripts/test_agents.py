@@ -6,6 +6,7 @@
   - 人がほかの話をしたターン、マーカーの無いリポジトリ、決まった理由の「立てない」の行では通す
   - squad.py --check が 1 なら、エージェントが動いていても差し戻す（理由が上限か停止なら通す）
   - 顔ぶれに、バグ探しと改善と、担当の無い各件に 1 本ずつの担当が入り、どれも裏（run_in_background）と worktree で立つ形になっている。上限に当たっていれば 0 本
+  - バグ探しに渡す文に、open の Issue を読む手順（読む、帳簿に写す、Issue には書かない、読んだ記録は親が残す）が入っている
 """
 
 import json
@@ -145,6 +146,12 @@ class Plan(unittest.TestCase):
             self.assertEqual(m["agent"]["isolation"], "worktree")
             self.assertIn("git push origin HEAD:claude/DEV-1", m["agent"]["prompt"])
         self.assertIn("squad.py --assign B-007", next(m["after"] for m in p["start"] if m.get("id") == "B-007"))
+
+    def test_hunt_prompt_reads_the_open_issues(self):
+        hunt = next(m for m in self.plan("--max", "8")["start"] if m["役"] == "バグ探し")["agent"]["prompt"]
+        for words in ("issues.py list --all", "issues.py ledger --apply", "issues.py show <番号>", "Issue #<番号> の <項目の番号>",
+                      "Issue にコメントしない・閉じない", "issues.py mark は流さない", "2〜6 を全部見て"):
+            self.assertIn(words, hunt)
 
     def test_limit_and_running(self):
         self.assertEqual(self.plan("--limit", "rejected")["start"], [])

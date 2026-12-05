@@ -4,12 +4,17 @@
 # 漢字は日本語と中国語で重なるので、確実に判定できるハングルだけを見る。
 set -uo pipefail
 input="$(cat)"
-case "$input" in *'"stop_hook_active":true'*) exit 0;; esac
-python3 - "$input" <<'PY'
+# 入力は標準入力で渡す。引数で渡すと、約 128KB を超えた入力で python3 が起動できず、126 で終わって検査が黙って外れる（B-029）
+read -r -d '' code <<'PY'
 import json, re, sys
+RAW = sys.stdin.read()
 try:
-    d = json.loads(sys.argv[1]); path = d.get("transcript_path")
+    d = json.loads(RAW); path = d.get("transcript_path")
 except Exception:
+    sys.exit(0)
+# 自分が止めた直後の再実行では見ない（差し戻しの返答を、また止めない）。
+# 入力の文字の並びではなく、JSON として読んだ値で見分ける。JSON は区切りの前後に空白や改行を入れてよいので、並びは 1 つに決まらない
+if d.get("stop_hook_active"):
     sys.exit(0)
 if not path:
     sys.exit(0)
@@ -44,3 +49,4 @@ if hits:
     print("直前の応答に韓国語が混ざっています: " + " ".join(hits[:5]) + "\n混ざった行だけを日本語で書き直す。前の行を出し直さない。", file=sys.stderr)
     sys.exit(2)
 PY
+printf '%s' "$input" | python3 -c "$code"
