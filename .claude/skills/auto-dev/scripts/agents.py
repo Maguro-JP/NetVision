@@ -176,11 +176,17 @@ def fixer(fanout, cfg, item: dict, branch: str, parent_model: str) -> dict:
     if "git push origin HEAD:" not in text:  # squad の文に push の決まりが無ければ、子の決まりを足す（担当の直しが親のブランチに届くように）
         text += "\n" + "\n".join(rules(fanout, branch, f"修正 {item['id']}"))
     level = "難しい" if sev in ("致命的", "重い") else "普通"  # 原因を探す直しは難しい側（models.md の語）
-    model = fanout.model_for(level, parent_model, cfg)["agent"]
+    chosen = fanout.model_for(level, parent_model, cfg)  # モデルもエフォートも、難易度で選ぶ（親のエフォートは引き継がない）
     desc = f"修正 {item['id']} {item.get('題', '')}"[:40]
     return {"役": "バグ修正", "id": item["id"], "重さ": sev, "説明": desc,
             "after": f"python3 {SQUAD} --assign {item['id']} \"{desc}\"",
-            "agent": fanout.agent_call(desc, text, model)}
+            "agent": fanout.agent_call(desc, text, chosen["agent"], chosen["effort"])}
+
+
+def chosen_for(fanout, level: str, parent_model: str, cfg) -> tuple:
+    """Agent ツールに渡す (model, effort)。どちらも feedback-session の models.md の表から選ぶ。"""
+    m = fanout.model_for(level, parent_model, cfg)
+    return m["agent"], m["effort"]
 
 
 def dev_members(fanout, cfg, root: Path, repo: str, branch: str, parent_model: str, tasks: list, slots: int) -> tuple:
@@ -226,7 +232,7 @@ def plan(root: Path, *, repo: str, branch: str, parent_model: str, limit: str, r
     if "バグ探し" not in skip:
         if (root / BUGS).is_file():
             want.append({"役": "バグ探し", "説明": "バグ探し", "agent": fanout.agent_call(
-                "バグ探し", hunt_prompt(fanout, repo, branch), fanout.model_for("普通", parent_model, cfg)["agent"])})
+                "バグ探し", hunt_prompt(fanout, repo, branch), *chosen_for(fanout, "普通", parent_model, cfg))})
         else:
             notes.append("bug-first の bugs.py が無い。バグ探しは立てない（skill-sync で入れる）")
     want += by["重い"]
@@ -234,7 +240,7 @@ def plan(root: Path, *, repo: str, branch: str, parent_model: str, limit: str, r
         if "改善" not in skip:
             want.append({"役": "改善", "説明": "改善", "agent": fanout.agent_call(
                 "改善", improve_prompt(fanout, repo, branch, signals_markdown(collect_signals(root))),
-                fanout.model_for("難しい", parent_model, cfg)["agent"])})
+                *chosen_for(fanout, "難しい", parent_model, cfg))})
         want += rest
         if by["致命的"] and "開発" not in skip:
             notes.append("致命的なバグが残っている。開発は立てない（bug-first: 今の作業を止めて先に直す）")

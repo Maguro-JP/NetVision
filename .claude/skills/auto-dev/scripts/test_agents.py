@@ -145,6 +145,9 @@ class Plan(unittest.TestCase):
             self.assertTrue(m["agent"]["run_in_background"])
             self.assertEqual(m["agent"]["isolation"], "worktree")
             self.assertIn("git push origin HEAD:claude/DEV-1", m["agent"]["prompt"])
+        # エフォートは難易度で選ぶ（バグ探しは普通の medium、改善と重いバグの担当は難しいの high、軽いバグの担当は普通の medium）
+        effort = {m.get("id") or m["役"]: m["agent"].get("effort") for m in p["start"] + p["later"]}
+        self.assertEqual((effort["バグ探し"], effort["改善"], effort["B-007"], effort["B-009"]), ("medium", "high", "high", "medium"))
         self.assertIn("squad.py --assign B-007", next(m["after"] for m in p["start"] if m.get("id") == "B-007"))
 
     def test_hunt_prompt_reads_the_open_issues(self):
