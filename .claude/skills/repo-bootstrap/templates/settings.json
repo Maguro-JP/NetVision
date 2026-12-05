@@ -274,6 +274,15 @@
         "hooks": [
           {
             "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/auto-dev/hooks/issue_gate.py",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/no-fake/hooks/fake_gate.py",
             "timeout": 15
           }

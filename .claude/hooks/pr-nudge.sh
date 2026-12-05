@@ -3,10 +3,12 @@
 # PostToolUse の stdout は Claude に見えないので、additionalContext で返す。
 set -uo pipefail
 input="$(cat)"
-python3 - "$input" <<'PY'
+# 入力は標準入力で渡す。引数で渡すと、約 128KB を超えた入力で python3 が起動できず、126 で終わって検査が黙って外れる（B-029）
+read -r -d '' code <<'PY'
 import json, re, sys
+RAW = sys.stdin.read()
 try:
-    d = json.loads(sys.argv[1])
+    d = json.loads(RAW)
 except Exception:
     sys.exit(0)
 tool = d.get("tool_name", "")
@@ -19,3 +21,4 @@ msg = ("PR を作った、または push した。solo-pr-flow の判定に入�
        "止まるなら条件名を挙げる。PR を作ったら同じターンで subscribe_pr_activity で購読し、Actions の完了の通知が来るまでマージしない（actions-watch）。")
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}, ensure_ascii=False))
 PY
+printf '%s' "$input" | python3 -c "$code"

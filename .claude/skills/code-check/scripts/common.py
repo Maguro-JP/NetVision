@@ -250,6 +250,14 @@ def report(label: str, findings, json_mode: bool, with_info=True, extra=None) ->
     return 1 if counts(findings)["重大"] else 0
 
 
+def check_root(ap, root) -> Path:
+    """root がディレクトリでなければ、検査せずに「検出なし」で通さず、使い方の誤りとして 2 で終える。"""
+    p = Path(root).resolve()
+    if not p.is_dir():
+        ap.error(f"root にはディレクトリを渡してください（ファイルか、無い場所です）: {root}")
+    return p
+
+
 def parse_args(doc: str, extra=None):
     import argparse
     ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -259,7 +267,7 @@ def parse_args(doc: str, extra=None):
     for args, kw in (extra or []):
         ap.add_argument(*args, **kw)
     a = ap.parse_args()
-    a.root = Path(a.root).resolve()
+    a.root = check_root(ap, a.root)
     return a
 
 

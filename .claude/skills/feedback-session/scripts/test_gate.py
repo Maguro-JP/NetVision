@@ -4,6 +4,7 @@
 この道具が守る決まりは、マーク（.claude/feedback-session か .claude/quiet）のあるセッションで、会話に出す行を
 ★ ↩ 🔵 ❓ で始まる 3 行以内にすること。戻ると、了解や経過の文が会話に流れ続ける。
 マークの無いセッションを止めると、関係の無い作業が止まるので、止めないことも見る。
+差し戻しの返答をまた止めない見分け（stop_hook_active）は、入力の JSON の書き方（空白、改行）で変わらないことも見る。
 """
 
 import json
@@ -13,6 +14,13 @@ import unittest
 from pathlib import Path
 
 GATE = Path(__file__).resolve().parent / "gate.sh"
+# 同じ入力の、JSON の書き方。JSON は区切りの前後に空白や改行を入れてよいので、フックはどの書き方でも同じに動く
+WRITINGS = {
+    "空白無し": lambda e: json.dumps(e, separators=(",", ":")),
+    "コロンのあとに空白（json.dumps の既定）": json.dumps,
+    "コロンの前後に空白": lambda e: json.dumps(e, separators=(" , ", " : ")),
+    "改行と字下げ": lambda e: json.dumps(e, indent=2),
+}
 
 
 def say(text):
@@ -43,12 +51,14 @@ class Gate(unittest.TestCase):
         (self.dir / ".claude").mkdir(exist_ok=True)
         (self.dir / ".claude" / name).write_text("検索\n", encoding="utf-8")
 
-    def stop(self, lines, **extra):
-        # Claude Code の入力は、空白の無い JSON（フックの入口は '"stop_hook_active":true' の文字で見る）
+    def feed(self, raw):
+        r = subprocess.run(["bash", str(GATE)], input=raw, cwd=self.dir, capture_output=True, text=True, timeout=30)
+        return r.returncode, r.stderr
+
+    def stop(self, lines, write=WRITINGS["空白無し"], **extra):
         path = self.dir / "t.jsonl"
         path.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in lines) + "\n", encoding="utf-8")
-        r = subprocess.run(["bash", str(GATE)], input=json.dumps(dict({"transcript_path": str(path)}, **extra), separators=(",", ":")), cwd=self.dir, capture_output=True, text=True, timeout=30)
-        return r.returncode, r.stderr
+        return self.feed(write(dict({"transcript_path": str(path)}, **extra)))
 
     def test_stops_long_or_unmarked_replies_and_passes_short_marked_ones(self):
         self.mark()
@@ -71,6 +81,32 @@ class Gate(unittest.TestCase):
 
     def test_without_a_mark_nothing_is_stopped(self):
         self.assertEqual(self.stop([user("直して"), say("了解です。\n進めます。\n書きます。\n終わります。")]), (0, ""))
+
+    def test_does_not_stop_again_while_the_stop_hook_is_active(self):
+        # 差し戻しの返答を、また止めない。文字の並びで見分けると、空白の入った書き方で外れて、止めた直後にまた止める（B-028）
+        self.mark()
+        for name, write in WRITINGS.items():
+            with self.subTest(shape=name, stop_hook_active=True):
+                self.assertEqual(self.stop([user("検索を直して"), say("了解です。")], write=write, stop_hook_active=True), (0, ""))
+            with self.subTest(shape=name, stop_hook_active=False):
+                self.assertEqual(self.stop([user("検索を直して"), say("了解です。")], write=write, stop_hook_active=False)[0], 2)
+
+    def test_large_input_is_still_checked(self):
+        # 入力の全体を引数で渡すと、約 128KB を超えた入力で python3 が起動できず、126 で終わって検査が黙って外れる（B-029）
+        self.mark()
+        pad = "あ" * 45000  # UTF-8 で約 135KB
+        path = self.dir / "t.jsonl"
+        path.write_text(json.dumps(user("直して"), ensure_ascii=False) + "\n" + json.dumps(say("了解です。"), ensure_ascii=False) + "\n", encoding="utf-8")
+        code, err = self.feed(json.dumps({"transcript_path": str(path), "last_assistant_message": pad}))
+        self.assertEqual(code, 2)
+        self.assertIn("例: 了解です", err)
+
+    def test_input_that_is_not_a_json_object_passes_silently(self):
+        # 読めない入力では、止めず（2 を返さず）、Traceback も出さずに 0 で終わる。見分けを JSON の読み取りの側に移しても変えない
+        self.mark()
+        for raw in ("", "JSON ではない文", "[1, 2]", '{"transcript_path": "t.jsonl", "stop_hook_active": true'):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.feed(raw), (0, ""))
 
 
 if __name__ == "__main__":

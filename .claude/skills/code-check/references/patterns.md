@@ -20,7 +20,7 @@
 | ID | 何 | なぜ危ない | 直し方 | 元 |
 |---|---|---|---|---|
 | V01 | eval、exec、new Function に文字列でない物 | 任意のコードが動く | ast.literal_eval、JSON.parse、許す値の表 | B307、B102、A03 |
-| V02 | shell=True、os.system、child_process.exec に組み立てた文字列 | コマンドの注入 | 配列で渡す（shell=False、execFile、spawn） | B602、B605 |
+| V02 | shell=True、os.system、child_process.exec に、決まった文字列でないコマンド（変数、組み立てた文字列）。決まった文字列だけなら注意 | コマンドの注入 | 配列で渡す（shell=False、execFile、spawn） | B602、B605 |
 | V03 | pickle、marshal の読み込み | 細工したデータでコードが動く | json。読むなら署名を検証 | B301、B302 |
 | V04 | yaml.load に Loader 無し | 任意のオブジェクトの生成 | yaml.safe_load | B506 |
 | V05 | TLS の検証を切る（verify=False、CERT_NONE、rejectUnauthorized:false、curl -k） | 中間者に読まれる | 検証を戻す。自前の CA なら CA の束を渡す | B501 |

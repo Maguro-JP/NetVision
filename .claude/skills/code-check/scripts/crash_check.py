@@ -36,7 +36,7 @@ def syntax(root: Path, files: list, used: list, missing: list) -> list:
         if text is None:
             continue
         try:
-            compile(text, rel, "exec")
+            compile(text.removeprefix(chr(0xFEFF)), rel, "exec")  # 先頭の BOM は Python 自身は読める
         except SyntaxError as e:
             out.append(Finding("重大", rel, e.lineno or 0, "C01", f"構文の誤り: {e.msg}", "その行を直す。書いたら compile か ruff で見る"))
         except (ValueError, RecursionError) as e:

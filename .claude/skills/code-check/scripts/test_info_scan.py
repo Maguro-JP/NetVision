@@ -93,9 +93,9 @@ class Repo(unittest.TestCase):
 
 
 class Hook(unittest.TestCase):
-    def run_hook(self, path):
+    def run_hook(self, path, env=None):
         payload = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(path), "content": "x"}})
-        r = subprocess.run([sys.executable, str(HOOK)], input=payload, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([sys.executable, str(HOOK)], input=payload, capture_output=True, text=True, timeout=60, env=env)
         out = r.stdout.strip()
         if not out:
             return ""
@@ -115,6 +115,16 @@ class Hook(unittest.TestCase):
         broken = d / "c.py"
         broken.write_text("def f(:\n", encoding="utf-8")
         self.assertIn("C01", self.run_hook(broken))
+
+    def test_hook_flags_a_variable_passed_to_the_shell_without_ruff(self):
+        # ruff の無い環境（配った先）では、正規表現の補いで見る。変数を渡す shell=True が注意で止まり、フックが黙っていた（B-027）
+        d = Path(tempfile.mkdtemp())
+        bad = d / "b.py"
+        bad.write_text("import subprocess\n\n\ndef run(cmd):\n    return subprocess.run(cmd, sh" + "ell=True)\n", encoding="utf-8")
+        # PATH を空の場所にして ruff を見つけさせない。HOME も変える（tools.py が ~/.local/bin を PATH に足すため）
+        out = self.run_hook(bad, env=dict(os.environ, PATH=str(d / "bin"), HOME=str(d)))
+        self.assertIn("V02", out)
+        self.assertIn("重大", out)
 
     def test_hook_silent_on_clean(self):
         d = Path(tempfile.mkdtemp())

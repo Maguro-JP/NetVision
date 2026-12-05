@@ -41,11 +41,15 @@ description: 何よりもバグ修正を優先させ、特に致命的なバグ�
 | main ブランチで落ちているテストと Actions | テストを動かします。Actions は ci-triage の手順で読みます |
 | クラッシュの出力 | Traceback、panic、Unhandled、Segmentation fault、core dumped、FATAL が出た実行です |
 | code-check の重大 | `code_check.py` の crash・vuln・info の重大です |
-| Issue | open の Issue のうち、不具合の報告です |
+| Issue | open の Issue のうち、不具合の報告です。`python3 .claude/skills/auto-dev/scripts/issues.py list` で読み、`issues.py ledger --apply` で帳簿に写します（知った所は `Issue #N`）。ツールが書き足す入れ物（タイトルが「（自動）」で終わる Issue）は `issues.py show <N>` で読み、1 項目ずつ書きます（知った所は `Issue #N の <項目の番号>`） |
 | 帳簿 | 前のセッションが書いた、直していない節です |
 
 知ったら、その場で帳簿に書きます。すぐ直せる物も、書いてから直します。書かないと、数にも報告にも残りません。
 書いたら、bug-squad で 1 件に 1 本の担当を着け、並列で直させます。致命的と重いに担当を立てずに作業を進めて終えると、bug-squad の Stop フックが差し戻します。
+
+Issue から来たバグ（知った所が `Issue #N`）を直した PR の本文には、`Fixes #N` を 1 行書きます。マージで Issue が閉じます。
+入れ物の項目（知った所が `Issue #N の <項目の番号>`）は、項目だけを閉じられないので、GitHub には何も書きません。
+Issue には、コメントも、閉じる操作もしません（GitHub への返事は控えめにします）。
 
 ## 3. 帳簿
 

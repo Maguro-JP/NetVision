@@ -18,6 +18,11 @@ def ids(findings):
     return sorted({f.id for f in findings})
 
 
+def v02(name, src):
+    """V02（シェルを通すコマンド）の検出の重さ。"""
+    return [f.sev for f in vuln_scan.scan_text(name, src) if f.id == "V02"]
+
+
 class Patterns(unittest.TestCase):
     def test_python_bad(self):
         src = "\n".join([
@@ -65,6 +70,35 @@ class Patterns(unittest.TestCase):
     def test_js_ok(self):
         src = "\n".join(["el.textContent = user", "el.innerHTML = ''", "JSON.parse(s)", "execFile('ls', [p])"])
         self.assertEqual(vuln_scan.scan_text("a.js", src), [])
+
+    def test_shell_with_a_variable_is_high(self):
+        # 同じ行の組み立ての記号（f-string、+）だけで重大を決めていて、組み立てた変数を渡す形が注意で止まっていた（B-027）。
+        # 重大だけを差し込む code_nudge が黙るので、コマンドが決まった文字列でなければ重大にする（Bandit の B602、B605 と同じ分け方）
+        k = "sh" + "ell=True"
+        for src in ("subprocess.run(cmd, " + k + ")",
+                    "subprocess.run(\n    cmd,\n    " + k + ",\n)",  # 整形で行が分かれた形。コマンドは shell=True の行に無い
+                    chr(0xFEFF) + "import subprocess\nsubprocess.run(cmd, " + k + ")",  # 先頭に BOM のあるファイル（Windows で保存した物）
+                    "subprocess.run(args=cmd, " + k + ")",
+                    "os.sys" + "tem(cmd)"):
+            self.assertEqual(v02("a.py", src), ["重大"], src)
+
+    def test_shell_with_a_fixed_string_stays_low(self):
+        # 決まった文字列には注入の口が無いので、注意のまま（重大に上げると、直す所の無い行で PR の前の確認が止まる）
+        k = "sh" + "ell=True"
+        for src in ("subprocess.run('ls -l', " + k + ")",
+                    'subprocess.run("git log --oneline "\n               "| head -5", ' + k + ")",  # 並べて書いた 1 つの決まった文字列
+                    "os.sys" + "tem('ls -l')",
+                    "def sh(cmd, " + k + "):\n    return cmd"):  # 引数の既定値。呼び出しではない
+            self.assertEqual(v02("a.py", src), ["注意"], src)
+
+    def test_js_exec_with_a_variable_is_high_only_for_child_process(self):
+        # 同じ見逃しが JS にもあった。RegExp や DB の exec と名前が同じなので、child_process を読み込む行にある名前の exec だけを重大にする
+        head = "const cp = require('child_process')\nconst { exec, execSync } = require('child_process')\n"
+        for call in ("exec(cmd, cb)", "execSync(cmd)", "cp.exec(cmd)"):
+            self.assertEqual(v02("a.js", head + call), ["重大"], call)
+        for call in ("exec(`ls -l`)", "const m = re.exec(line)", "return $exec(regex, s) !== null"):
+            self.assertEqual(v02("a.js", head + call), ["注意"], call)
+        self.assertEqual(v02("a.js", "const m = re.exec(line)\ndb.exec(sql)"), ["注意", "注意"])  # child_process の無いファイル
 
     def test_ignore_marker(self):
         src = "subprocess.run(cmd, sh" + "ell=True)  # code-check: ignore"
@@ -190,6 +224,22 @@ class MovedBase(unittest.TestCase):
         from common import merge_base
         self.assertEqual(merge_base(self.root, "no-such-ref"), "no-such-ref")
         self.assertEqual(len(merge_base(self.root, "base")), 40)
+
+
+class BadRoot(unittest.TestCase):
+    """root がディレクトリでないとき、検査せずに「検出なし」で通さない（B-032）。"""
+
+    def test_file_or_missing_root_is_a_usage_error(self):
+        env = dict(os.environ, CODE_CHECK_NO_TOOLS="1")
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "sample.py"
+            f.write_text("import subprocess\nsubprocess.run(cmd, sh" + "ell=True)\n", encoding="utf-8")
+            for script in ("vuln_scan.py", "info_scan.py", "crash_check.py", "code_check.py"):
+                for target in (f, Path(d) / "no-such-dir"):
+                    r = subprocess.run([sys.executable, str(HERE / script), str(target)], capture_output=True, text=True, env=env)
+                    self.assertNotEqual(r.returncode, 0, script + " " + target.name + "\n" + r.stdout)
+                    self.assertNotIn("検出なし", r.stdout, script)
+                    self.assertIn("ディレクトリ", r.stderr, script)
 
 
 if __name__ == "__main__":

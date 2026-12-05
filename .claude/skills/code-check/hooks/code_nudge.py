@@ -30,7 +30,7 @@ def syntax(path: Path, text: str) -> list:
     ext = path.suffix.lower()
     if ext == ".py":
         try:
-            compile(text, str(path), "exec")
+            compile(text.removeprefix(chr(0xFEFF)), str(path), "exec")  # 先頭の BOM は Python 自身は読める
         except SyntaxError as e:
             return [Finding("重大", path.name, e.lineno or 0, "C01", f"構文の誤り: {e.msg}", "その行を直す")]
         return []

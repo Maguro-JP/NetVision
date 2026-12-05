@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from common import check_root  # noqa: E402
 JST = timezone(timedelta(hours=9))
 PARTS = [("バグやクラッシュ", "crash_check.py", ["--no-tests", "--no-smoke"]),
          ("不具合や脆弱性", "vuln_scan.py", []),
@@ -54,7 +56,7 @@ def main() -> int:
     ap.add_argument("--no-smoke", action="store_true")
     ap.add_argument("--history", action="store_true")
     a = ap.parse_args()
-    root = Path(a.root).resolve()
+    root = check_root(ap, a.root)
     rows, all_findings = [], []
     for label, script, allowed in PARTS:
         flags = [f for f in allowed if getattr(a, f.lstrip("-").replace("-", "_"), False)]

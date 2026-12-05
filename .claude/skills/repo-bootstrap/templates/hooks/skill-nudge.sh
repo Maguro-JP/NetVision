@@ -4,12 +4,14 @@
 # 以前は全部の対応表を毎回出していたが、1 ターンに約 1300 文字かかり、ほとんどの行はその場面に無関係だった。
 # 入力の語に当たった行だけを出し、当たらなければ何も出さない。
 input="$(cat)"
-python3 - "$input" <<'PY'
+# 入力は標準入力で渡す。引数で渡すと、約 128KB を超えた入力で python3 が起動できず、126 で終わって検査が黙って外れる（B-029）
+read -r -d '' code <<'PY'
 import json, re, sys
+RAW = sys.stdin.read()
 try:
-    prompt = json.loads(sys.argv[1]).get("prompt", "") or ""
+    prompt = json.loads(RAW).get("prompt", "") or ""
 except Exception:
-    prompt = sys.argv[1]
+    prompt = RAW
 # (入力に当たる語, 出す行)。語は正規表現。全部に当たる行は無い。
 TABLE = [
     (r"PR|プルリク|push|マージ|merge", "PR を作る前・マージの前→solo-pr-flow「出す前の検証」（precheck.py を通し、通って Actions も通ったら聞かずに作ってマージする。❓ で聞くのは方針で要るとき、他の人が関わるとき、Release とタグ、取り返しのつかない操作だけ。購読の解除はマージのあと）"),
@@ -53,3 +55,4 @@ hits = [line for pat, line in TABLE if re.search(pat, prompt)]
 if hits:
     print("場面とスキル: " + "／".join(hits))
 PY
+printf '%s' "$input" | python3 -c "$code"

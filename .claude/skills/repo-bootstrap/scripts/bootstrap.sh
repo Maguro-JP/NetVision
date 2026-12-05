@@ -76,8 +76,9 @@ write_hook() {  # $1=ファイル名 $2=見出し $3...=コマンド
     echo '# コマンドは bootstrap.sh が推定した。違っていればここを直す。'
     echo 'set -uo pipefail'
     echo 'input="$(cat)"'
-    echo '# 自分が止めた直後の再実行では走らない（無限ループ防止）'
-    echo 'case "$input" in *'"'"'"stop_hook_active":true'"'"'*) exit 0;; esac'
+    echo '# 自分が止めた直後の再実行では走らない（無限ループ防止）。入力の文字の並びではなく、JSON として読んだ値で見分ける'
+    echo '# （JSON は区切りの前後に空白や改行を入れてよいので、並びは 1 つに決まらない）'
+    echo 'if python3 -c '"'"'import json, sys; sys.exit(0 if json.load(sys.stdin.buffer).get("stop_hook_active") else 1)'"'"' <<<"$input" 2>/dev/null; then exit 0; fi  # no-fake: ignore（読めない入力では、Traceback を出さずに、いつも通り走る）'
     echo 'cd "$(git rev-parse --show-toplevel)"'
     if [ $# -eq 0 ]; then
       echo '# コマンドが見つからなかったので何もしない。分かったら足す。'

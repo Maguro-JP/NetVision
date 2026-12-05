@@ -11,6 +11,8 @@
 
 lessons/LESSONS.md だけは対象側の記録。上書きせず、Ciel にしか無い項目を上に足す。
 Ciel の複製で置き換えると、そのリポジトリで起きた失敗の記録が消える（実際に消しかけた）。
+足すだけでは、Ciel で直した「次から」が配った先の同じ見出しの項目に届かず、セッションの始めに古い決まりが差し込まれ続けた。
+そこで「次から」が Ciel の前に配った古い文（references/retired-lessons.txt）のままの行だけは、Ciel の今の文に替える。
 """
 import argparse, hashlib, json, re, shutil, sys
 from pathlib import Path
@@ -20,6 +22,8 @@ SRC = SRC_ROOT / ".claude" / "skills"
 SELF = "skill-sync"
 LESSONS = "lessons"
 LESSONS_FILE = "LESSONS.md"
+NEXT = "次から:"
+RETIRED_LESSONS = SRC / SELF / "references" / "retired-lessons.txt"
 
 
 def digest(d: Path, skip=()) -> str:
@@ -48,22 +52,50 @@ def split_entries(text: str):
     return "".join(head), ["".join(b) for b in blocks]
 
 
+def load_retired_lessons() -> frozenset:
+    """Ciel が前に配った、教訓の古い「次から」の文。ファイルが無ければ空（何も替えない）。"""
+    if not RETIRED_LESSONS.is_file():
+        return frozenset()
+    lines = RETIRED_LESSONS.read_text(encoding="utf-8").splitlines()
+    return frozenset(l.strip() for l in lines if l.strip() and not l.lstrip().startswith("#"))
+
+
+def renew(block: str, src_block: str, retired) -> str:
+    """項目の「次から」が、Ciel が前に配った古い文のままなら、その行だけを Ciel の今の行に替える。
+    場面・起きたこと・判定の誤りは対象の記録なので触らない。古い文の表に無い「次から」（対象が書いた物）も触らない。"""
+    now = next((l for l in src_block.splitlines() if l.startswith(NEXT)), None)
+    if now is None:
+        return block
+    lines = block.splitlines(keepends=True)
+    for i, l in enumerate(lines):
+        step = l[len(NEXT):].strip()
+        if l.startswith(NEXT) and step in retired and step != now[len(NEXT):].strip():
+            lines[i] = now + l[len(l.rstrip("\r\n")):]  # 行末（改行の形）は対象のまま
+    return "".join(lines)
+
+
 def merge_lessons(src_text: str, dst_text: str):
-    """対象の記録を全部残し、Ciel にしか無い項目（見出しで比べる）だけを上に足す。"""
+    """対象の記録を全部残し、Ciel にしか無い項目（見出しで比べる）だけを上に足す。
+    Ciel と同じ見出しの項目は、「次から」が Ciel の前に配った古い文のままのときだけ、その行を今の文に替える。
+    足した数と替えた数の合計を返す。"""
     head, dst_blocks = split_entries(dst_text)
     _, src_blocks = split_entries(src_text)
+    by_title = {b.splitlines()[0].strip(): b for b in src_blocks}
+    retired = load_retired_lessons()
+    kept = [renew(b, by_title.get(b.splitlines()[0].strip(), ""), retired) for b in dst_blocks]
+    fixed = sum(1 for old, now in zip(dst_blocks, kept) if old != now)
     have = {b.splitlines()[0].strip() for b in dst_blocks}
     new = [b for b in src_blocks if b.splitlines()[0].strip() not in have]
-    if not new:
+    if not new and not fixed:
         return dst_text, 0
-    if not head.endswith("\n\n"):
+    if new and not head.endswith("\n\n"):
         head = head.rstrip("\n") + "\n\n"
     tidy = lambda b: b if b.endswith("\n\n") else b.rstrip("\n") + "\n\n"  # noqa: E731
-    return head + "".join(tidy(b) for b in new) + "".join(dst_blocks), len(new)
+    return head + "".join(tidy(b) for b in new) + "".join(kept), len(new) + fixed
 
 
 def lessons_changed(s: Path, d: Path) -> bool:
-    """lessons は LESSONS.md を除いて比べ、LESSONS.md は足す項目があるかで見る。"""
+    """lessons は LESSONS.md を除いて比べ、LESSONS.md は足す項目か、替える古い「次から」があるかで見る。"""
     if digest(s, skip=(LESSONS_FILE,)) != digest(d, skip=(LESSONS_FILE,)):
         return True
     df, sf = d / LESSONS_FILE, s / LESSONS_FILE

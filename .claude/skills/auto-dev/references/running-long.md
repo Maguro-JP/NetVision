@@ -46,7 +46,7 @@
 
 次を確認してから S2 と判断する。
 
-- open の issue と PR
+- open の issue と PR（`python3 .claude/skills/auto-dev/scripts/issues.py list --all`。読んだあと変わっていない依頼やアイデアも出る）
 - TODO、FIXME、HACK のコメント
 - ドキュメントに書かれた未着手の項目
 - 失敗しているテスト、skip されているテスト

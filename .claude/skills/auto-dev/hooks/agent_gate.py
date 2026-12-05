@@ -72,9 +72,15 @@ def when(e: dict):
         return None
 
 
+def _clip(body: str) -> str:
+    """結果の文の頭と終わり。長い出力を全部は持たない（失敗の理由は、たいてい終わりにある）。"""
+    return body if len(body) <= 6000 else body[:3000] + "\n…\n" + body[-3000:]
+
+
 def scan(path: str) -> dict:
-    """記録を 1 回読み、裏のエージェントの立てた・終わった、最後の起点（人の一言か通知か）、起点のあとの返答の文を集める。"""
-    st = {"launch": {}, "agent_id": {}, "done": set(), "stopped_ids": set(), "start": None, "said": [], "first_human": ""}
+    """記録を 1 回読み、裏のエージェントの立てた・終わった、最後の起点（人の一言か通知か）、起点のあとの返答の文を集める。
+    calls と results は、起点のあとのツールの呼び出し（名前、コマンド、書いたファイル）とその結果。同じ見分けでターンを見る issue_gate.py が使う。"""
+    st = {"launch": {}, "agent_id": {}, "done": set(), "stopped_ids": set(), "start": None, "said": [], "first_human": "", "calls": [], "results": {}}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             if '"user"' not in line and '"assistant"' not in line:
@@ -95,6 +101,9 @@ def scan(path: str) -> dict:
                         continue
                     inp = x.get("input") if isinstance(x.get("input"), dict) else {}
                     name = str(x.get("name", ""))
+                    # 書いた中身（Write の content）は持たない。1 ターンの呼び出しが多くても軽く済ませる
+                    st["calls"].append({"id": x.get("id"), "name": name, "input": {
+                        "command": str(inp.get("command") or ""), "file_path": str(inp.get("file_path") or inp.get("notebook_path") or "")}})
                     if name in AGENT_TOOLS and inp.get("run_in_background"):
                         st["launch"][x.get("id")] = {"at": when(e), "ok": None}
                     elif name == "TaskStop":
@@ -104,12 +113,13 @@ def scan(path: str) -> dict:
                 continue
             results = [x for x in blocks(c) if x.get("type") == "tool_result"]
             for x in results:
+                inner = x.get("content")
+                body = inner if isinstance(inner, str) else text_of(inner)
+                st["results"][x.get("tool_use_id")] = {"error": bool(x.get("is_error")), "text": _clip(body)}
                 row = st["launch"].get(x.get("tool_use_id"))
                 if row is None:
                     continue
                 tr = e.get("toolUseResult") if isinstance(e.get("toolUseResult"), dict) else {}
-                inner = x.get("content")
-                body = inner if isinstance(inner, str) else text_of(inner)
                 row["ok"] = not x.get("is_error") and (tr.get("status") == "async_launched" or "Async agent launched" in body)
                 m = re.search(r"agentId:\s*([A-Za-z0-9_-]+)", body)
                 if tr.get("agentId") or m:
@@ -128,6 +138,7 @@ def scan(path: str) -> dict:
             human = origin.get("kind") == "human" if origin.get("kind") else not (NOT_HUMAN.match(t) or "<task-notification>" in t[:600])
             st["start"] = {"human": human, "text": t}
             st["said"] = []
+            st["calls"], st["results"] = [], {}
             if human and not st["first_human"]:
                 st["first_human"] = t
     return st
