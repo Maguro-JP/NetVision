@@ -28,7 +28,7 @@ def run_hook(cmd: str, cwd: Path) -> int:
     try:
         for _ in range(2):
             r = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=20,  # code-check: ignore 固定の文字列（ユーザーの入力は入らない）
-                               input='{"session_id":"budget","user_input":"x"}')
+                               input='{"session_id":"budget","prompt":"x"}')
             out = r.stdout
     except (subprocess.TimeoutExpired, OSError):
         return -1

@@ -188,6 +188,52 @@ class GuessGate(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
 
+class AgentReport(unittest.TestCase):
+    """エージェントの終わり（SubagentStop と、SubagentHandback の PreToolUse）。エージェントの記録は、どの行も isSidechain が真。"""
+
+    def send(self, rows, report, event="PreToolUse", **extra):
+        d = Path(tempfile.mkdtemp())
+        main = d / "sess.jsonl"
+        main.write_text(json.dumps(user("これは動く?"), ensure_ascii=False) + "\n" + json.dumps(say("★ たぶん動きます。"), ensure_ascii=False) + "\n", encoding="utf-8")
+        path = d / "sess" / "subagents" / "agent-abc123.jsonl"
+        path.parent.mkdir(parents=True)
+        task = {"type": "user", "message": {"role": "user", "content": "表の列の数え方を調べる担当です。"}}
+        path.write_text("\n".join(json.dumps(dict(x, isSidechain=True), ensure_ascii=False) for x in [task, *rows]) + "\n", encoding="utf-8")
+        payload = {"session_id": "s", "transcript_path": str(main), "agent_id": "abc123", "agent_type": "general-purpose", "hook_event_name": event}
+        if event == "PreToolUse":
+            payload.update(tool_name="SubagentHandback", tool_input={"message": report})
+        else:
+            payload.update(stop_hook_active=False, agent_transcript_path=str(path), last_assistant_message=report)
+        payload.update(extra)
+        e = dict(os.environ)
+        e.pop("COMMON_SENSE_OFF", None)
+        r = subprocess.run([sys.executable, "-I", str(HOOKS / "guess_gate.py")], input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True, timeout=60, env=e)
+        return r.returncode, r.stderr
+
+    def test_guess_in_a_report_without_any_lookup_is_sent_back_once(self):
+        for event in ("PreToolUse", "SubagentStop"):
+            with self.subTest(event=event):
+                code, out = self.send([], "原因は、たぶん列の数え方です。", event=event)
+                self.assertEqual(code, 2)
+                self.assertIn("報告に推測の語（たぶん）", out)
+                self.assertEqual(len(out.strip().splitlines()), 1)
+        denied = [call("SubagentHandback", {"message": "x"}, "h1"), result("h1", "PreToolUse:SubagentHandback hook error", is_error=True)]
+        self.assertEqual(self.send(denied, "原因は、たぶん列の数え方です。"), (0, ""))  # 差し戻したあとの出し直しは通す
+        self.assertEqual(self.send([], "原因は、たぶん列の数え方です。", event="SubagentStop", stop_hook_active=True), (0, ""))
+
+    def test_lookup_anywhere_in_the_agents_record_passes(self):
+        # 途中で届く親の文（isMeta）で、エージェントのターンを区切らない。区切ると、その前の調べ物が数えられなくなる
+        nudge = {"type": "user", "isMeta": True, "origin": {"kind": "coordinator"}, "message": {"role": "user", "content": "The coordinator sent a message while you were working: 続きです。"}}
+        rows = [call("Read", {"file_path": "a.py"}), result("t1"), nudge, say("読みました。")]
+        self.assertEqual(self.send(rows, "原因は、たぶん列の数え方です。"), (0, ""))
+
+    def test_the_parents_record_is_not_read_as_the_agents(self):
+        # 入力の transcript_path は親の記録。エージェントの記録が無いときと、ほかのツールの PreToolUse は、見ずに通す
+        self.assertEqual(self.send([], "原因は列の数え方です。"), (0, ""))
+        self.assertEqual(self.send([], "たぶん動きます。", agent_id="none"), (0, ""))
+        self.assertEqual(self.send([], "たぶん動きます。", tool_name="Bash"), (0, ""))
+
+
 class Table(unittest.TestCase):
     def test_rows_are_read_from_the_reference_table(self):
         rows = followup_gate.rows(followup_gate.TABLE.read_text(encoding="utf-8"))

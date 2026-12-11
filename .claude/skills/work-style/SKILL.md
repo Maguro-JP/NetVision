@@ -97,7 +97,7 @@ dry run は書き込みの経路を通らない。dry run が通っても本番�
 
 自律で回るもの（auto-dev、long-dev、feedback-session、Routine で始まった作業）は、この7種類しか出さない。
 マーカー `.claude/quiet`（`.git/info/exclude` に足す）を置くと、Stop フック（`feedback-session/scripts/gate.sh`）が外れた文を差し戻す。
-フックは起動時に読まれるので、マーカーを置いたあとに開いたセッションから効く。
+フックの変更は開いているセッションにも効き、Stop フックは返答のたびにマーカーを見るので、マーカーを置いた次の返答から効きます。
 
 ## 人が決める
 

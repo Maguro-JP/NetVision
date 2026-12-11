@@ -14,6 +14,13 @@
 落ちた検査や原因を知らせる、ほかの ❌ の行では通さない（どの ❌ の行でも通すと、1 行で、人の発言が来るまでの全部の返答が素通りになる）。
 実装の跡は、成功した Edit・Write・NotebookEdit・Agent（担当に出した）の呼び出しと、Bash の git commit・git push・--apply・sed -i。
 
+記録だけの書き込みは、実装の跡に数えない。帳簿に 1 行足しただけ、教訓を書いただけのターンが「実装の跡がある」と数えられ、b と c を通っていた。
+記録は、記録のファイル（RECORD_PATH。docs/reports/ の中、LESSONS.md、控えの .claude/checkpoint.md、計画・アイデア・メモの文書）への書き込みと、
+記録を書くだけのコマンド（RECORD_CMD。bugs.py の --add と --set、squad.py の --assign、checkpoint.py の save、issues.py の ledger --apply と mark など）。
+記録しか無いターンでは、その記録をコミットして push しただけの git commit・git push も数えない。
+人の発言が指示で、記録しか無いターンは、実装の語が無くても b として差し戻す。
+人の発言が、記録そのものを頼んでいるとき（RECORD_ASKED。帳簿に書いて、記録して、日報、メモして、Issue に残して。書いたファイルの名前を挙げたときも）は、記録が実装なので数える。
+
 a の形は、今の返答（最後の通知や差し戻しから後の文）だけで見る。最後の人の発言から後の全部で見ると、直したあとも、
 前の返答の同じ文を、通知で始まる返答のたびに差し戻し続ける。b と c は、直すまで残っている事実なので、通知で始まる返答でも見る。
 
@@ -60,7 +67,27 @@ STOP_WORDS = re.compile(r"やめて|やめろ|するな|しないで|使うな|�
 NOT_DONE = re.compile(r"やっていない|やっていません|できない|できません")
 BLOCKED_LINE = re.compile(r"(?m)^\s*❌\s*できない")  # 決まった形（❌ できない: 層の名前、試した経路）だけ。落ちた検査を知らせる ❌ の行では通さない
 TRACE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "Agent", "Task")  # MultiEdit と Task は、同じツールの前の名前
-BASH_TRACE = re.compile(r"\bgit\b[^\n;|&]*?\s(?:commit|push)\b|(?<!\S)--apply\b|\bsed\s+(?:-\S+\s+)*?-[A-Za-z]*i\b")
+# Bash の実装の跡は、git commit・git push（GIT_SEND）、--apply（APPLY）、sed -i（SED_I）の 3 つ
+GIT_SEND = re.compile(r"\bgit\b[^\n;|&]*?\s(?:commit|push)\b")
+SED_I = re.compile(r"\bsed\s+(?:-\S+\s+)*?-[A-Za-z]*i\b")
+APPLY = re.compile(r"(?<!\S)--apply\b")
+# 人の発言が、コミットや push そのものを頼んでいる形。このときの git commit と git push は、記録と並んでいても実装の跡
+GIT_ASKED = re.compile(r"コミット|commit|push|プッシュ|マージ|\bPR\b", re.I)
+# 記録のファイル。今のリポジトリの置き場（帳簿と判断待ちと報告は docs/reports/、教訓は LESSONS.md、控えは .claude/checkpoint.md）と、
+# 計画・アイデア・メモの文書の名前（名前の語は私の推測）
+RECORD_PATH = re.compile(
+    r"(?:^|/)docs/reports/|(?:^|/)LESSONS\.md$|(?:^|/)\.claude/(?:checkpoint\.md$|state/|plans/)"
+    r"|(?:^|/)(?:[^/]*[-_.])?(?:plans?|ideas?|todo|backlog|roadmap|memo)(?:[-_.][^/]*)?\.(?:md|txt)$"
+    r"|(?:^|/)[^/]*(?:計画|アイデア|メモ|控え|帳簿|判断待ち)[^/]*\.(?:md|txt)$", re.I)
+# 記録を書くだけのコマンド。読むだけの形（--list、--open、show）は、もともと実装の跡に数えない
+RECORD_CMD = re.compile(
+    r"\bbugs\.py\b[^\n;|&]*\s--(?:add|set)\b|\bsquad\.py\b[^\n;|&]*\s--assign\b|\bcheckpoint\.py\s+(?:save|limit)\b"
+    r"|\bissues\.py\s+(?:ledger\b[^\n;|&]*\s--apply\b|mark\b)|\bdirectives\.py\b[^\n;|&]*\s--done\b|\bpending\.py\b[^\n;|&]*\s--(?:answer|add|set)\b")
+# Bash で記録のファイルに書く形（> と >> と tee の行き先）。sed -i は、コマンドの中のファイルの名前で見る
+RECORD_WRITE = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*[\"']?([^\s\"';|&]+)")
+# 人の発言が、記録そのものを頼んでいる形。「記録だけで終えるな」は、頼んでいない
+RECORD_ASKED = re.compile(r"帳簿|判断待ち|教訓|lessons|日報|週報|月報|報告書|レポート|記録|メモ|控え|書き留め|Issue\s*に|要請|計画(?:を|に|書)|アイデア|成果物の表|完成条件", re.I)
+RECORD_ONLY_SAID = re.compile(r"(?:記録|帳簿|教訓|メモ|書く|書いた)(?:する|に書く|に書いた)?だけ")
 QUOTED = re.compile(r"```.*?(?:```|\Z)|「[^」]*」|`[^`\n]*`", re.S)
 FIX = "ツールの権限に止められたなら「❌ できない: 層の名前、試した経路」を 1 行書く（follow-instructions の do_gate.py）"
 
@@ -118,14 +145,54 @@ def scan(path: str) -> dict:
     return st
 
 
-def implemented(st: dict) -> bool:
-    """最後の人の発言から後に、実装の跡があるか。失敗した呼び出しは、起きていない作業なので数えない。"""
+def is_record(path: str) -> bool:
+    return bool(RECORD_PATH.search(str(path).replace("\\", "/")))
+
+
+def record_targets(cmd: str) -> list:
+    """Bash のコマンドが書く、記録のファイル。"""
+    found = [m.group(1) for m in RECORD_WRITE.finditer(cmd) if is_record(m.group(1))]
+    if SED_I.search(cmd):
+        found += [t for t in (x.strip("\"'") for x in cmd.split()) if is_record(t)]
+    return found
+
+
+def traces(st: dict) -> tuple:
+    """最後の人の発言から後の (実装の跡があるか, 記録に書いたファイルの名前の列)。失敗した呼び出しは、起きていない作業なので数えない。
+
+    記録への書き込みは、実装の跡に数えない。記録しか無いターンの git commit と git push は、その記録を送っただけなので、これも数えない
+    （人の発言がコミットや push を頼んでいるときは、前のターンの作業を送る物なので数える）。
+    記録と、記録ではない書き込みの両方があるターンは、実装の跡がある。
+    """
+    real, sent, records = False, False, []
     for name, inp, cid in st["calls"]:
         if cid in st["failed"]:
             continue
-        if name in TRACE_TOOLS or (name == "Bash" and BASH_TRACE.search(str(inp.get("command", "")))):
-            return True
-    return False
+        if name in ("Agent", "Task"):
+            real = True
+        elif name in TRACE_TOOLS:
+            path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+            if is_record(path):
+                records.append(path)
+            else:
+                real = True
+        elif name == "Bash":
+            cmd = str(inp.get("command", ""))
+            written, rest = record_targets(cmd), RECORD_CMD.sub(" ", cmd)
+            if written or rest != cmd:
+                records.extend(written or ["記録のコマンド"])
+            sent = sent or bool(GIT_SEND.search(cmd))
+            if APPLY.search(rest) or (SED_I.search(cmd) and not written):
+                real = True
+    return real or (sent and (not records or bool(GIT_ASKED.search(st["user"])))), records
+
+
+def record_asked(user: str, records: list) -> bool:
+    """人の発言が、記録そのものを頼んでいるか。書いた記録のファイルの名前を挙げた一言も、頼んだ物として扱う。"""
+    if RECORD_ONLY_SAID.search(user):
+        return False
+    names = {os.path.basename(r) for r in records} | {os.path.splitext(os.path.basename(r))[0] for r in records}
+    return bool(RECORD_ASKED.search(user)) or any(len(n) >= 4 and n in user for n in names)
 
 
 def deferred(reply: str) -> str:
@@ -229,14 +296,19 @@ def main() -> int:
         return 0
     instructed = directives.classify(user)[0] or directives.count_directives(user) > 0
     pointed = pointed_out(user, directives.CORRECTION)
-    done = implemented(st)
+    done, records = traces(st)
+    only_records = bool(records) and not done
+    if only_records and record_asked(user, records):
+        done, only_records = True, False  # 記録を頼まれたターンは、記録が実装
     hits = []
     if instructed:
         phrase = deferred("\n".join(st["reply"] + [last]))
         if phrase:
             hits.append(("a", phrase, f"「{phrase}」"))
         word = IMPL.search(user)
-        if word and not done and not NOT_DONE.search(said):
+        if only_records and not NOT_DONE.search(said):
+            hits.append(("b", "記録だけ", f"「{user[:30]}」に、記録への書き込みしか無い"))
+        elif word and not done and not NOT_DONE.search(said):
             hits.append(("b", word.group(0), f"「{user[:30]}」に実装の跡が無い"))
     if pointed and not done:
         hits.append(("c", pointed, ""))

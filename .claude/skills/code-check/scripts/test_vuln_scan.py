@@ -167,6 +167,56 @@ class Repo(unittest.TestCase):
         (self.root / "new.py").write_text("y = 2\n", encoding="utf-8")
         self.assertIn("new.py", changed(self.root, "HEAD"))
 
+    def changed_files_keep_their_own_names(self, names):
+        # git は、日本語や引用符のある名前に引用符を付け、空白のある名前の差分の行にタブを付けて出す。そのまま読むと、
+        # その名前のファイルは無いので、変えたファイルが検査から黙って抜け、変えた行も分からなくなる
+        from common import changed_lines
+        tracked_names, new_names = names[:-1], names[-1:]
+        for n in tracked_names:
+            try:
+                (self.root / n).write_text("x = 1\n", encoding="utf-8")
+            except OSError:
+                self.skipTest(f"この環境では {n!r} という名前のファイルを作れない")
+        subprocess.run(["git", "add", "-A"], cwd=self.d, check=True)
+        subprocess.run(["git", "-c", "user.email=t@users.noreply.github.com", "-c", "user.name=t", "commit", "-q", "-m", "names"], cwd=self.d, check=True)
+        for n in tracked_names:
+            (self.root / n).write_text("x = 1\ny = 2\n", encoding="utf-8")  # 追跡していて変えた
+        for n in new_names:
+            (self.root / n).write_text("z = 3\n", encoding="utf-8")  # まだ追跡していない
+        try:  # UTF-8 でない名前が 1 つあっても、そこで落ちずに、ほかのファイルを見る
+            with open(os.path.join(os.fsencode(self.d), b"bad\xff.py"), "wb") as f:
+                f.write(b"w = 4\n")
+        except (OSError, ValueError):
+            pass  # この環境では、その名前のファイルを作れない
+        self.assertEqual(changed(self.root, "HEAD"), sorted(names))
+        self.assertEqual(changed_lines(self.root, "HEAD"), {n: {2} for n in tracked_names})
+
+    def test_changed_sees_files_with_japanese_names_or_spaces(self):
+        self.changed_files_keep_their_own_names(["計算.py", "a b.py", "計算 2.py", "道具.py"])
+
+    def test_changed_sees_files_with_a_quote_or_a_backslash(self):
+        self.changed_files_keep_their_own_names(['q"uote.py', "back\\slash.py", 'new"quote.py'])
+
+    def test_changed_lines_keep_their_file_after_a_line_that_looks_like_a_name_line_and_under_git_settings(self):
+        # 足した行の中身が「++ b/…」で始まると、差分では名前の行（+++ b/…）と同じ形になる。行の頭だけで見分けると、後ろの
+        # かたまりの行を、中身に書かれた名前に付ける（変えた行の重大が「前からある行」の注意に落ちる）。diff.noprefix などの
+        # 設定があると、名前の前の字が変わって、名前の行を 1 つも読めない
+        from common import changed_lines
+        lines = [f"v{i} = {i}" for i in range(1, 9)]
+        (self.root / "a.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.d, check=True)
+        subprocess.run(["git", "-c", "user.email=t@users.noreply.github.com", "-c", "user.name=t", "commit", "-q", "-m", "a"], cwd=self.d, check=True)
+        lines[1], lines[6] = "++ b/other.py", "v7 = 70"  # 2 行目と 7 行目。離れているので、別のかたまりになる
+        (self.root / "a.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        for conf in (None, "diff.noprefix", "diff.mnemonicPrefix"):
+            with self.subTest(conf=conf):
+                if conf:
+                    subprocess.run(["git", "config", conf, "true"], cwd=self.d, check=True)
+                got = changed_lines(self.root, "HEAD")
+                if conf:
+                    subprocess.run(["git", "config", "--unset", conf], cwd=self.d, check=True)
+                self.assertEqual(got, {"a.py": {2, 7}})
+
     def test_is_test(self):
         self.assertTrue(is_test("tests/test_x.py"))
         self.assertTrue(is_test("a/b.test.ts"))

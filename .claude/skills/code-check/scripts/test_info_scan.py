@@ -114,6 +114,20 @@ class Repo(unittest.TestCase):
         self.assertIn("無し", r.stdout)
 
 
+class CielSkillsDefault(unittest.TestCase):
+    def test_default_is_the_clone_holding_the_script(self):
+        # 別の場所に置いた clone で CIEL_ROOT が無いとき、決め打ちの場所ではなく自分の clone のスキルを見る
+        d = Path(tempfile.mkdtemp())
+        dest = d / ".claude" / "skills" / "code-check" / "scripts"
+        dest.mkdir(parents=True)
+        (dest / "common.py").write_text((HERE / "common.py").read_text(encoding="utf-8"), encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k != "CIEL_ROOT"}
+        r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.CIEL_SKILLS)", str(dest)],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(Path(r.stdout.strip()).resolve(), (d / ".claude" / "skills").resolve())
+
+
 class Hook(unittest.TestCase):
     def run_hook(self, path, env=None):
         payload = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(path), "content": "x"}})

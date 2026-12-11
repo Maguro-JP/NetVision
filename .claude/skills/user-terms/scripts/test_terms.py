@@ -116,6 +116,15 @@ class Hooks(unittest.TestCase):
         rows = [user("直して"), assistant("呼びます"), result("プルリク"), assistant("★ 済み: PR を出しました。")]
         self.assertEqual(self.run_check(rows)[0], 0)
 
+    def test_notice_or_peer_report_does_not_split_the_turn(self):
+        # 通知や届いた報告は人の一言ではない。その前の自分の文も、このターンとして検査する
+        for notice in (user("<task-notification>終わりました</task-notification>"),
+                       dict(user("担当の報告です"), origin={"kind": "peer"}),
+                       dict(user("通知"), isMeta=True)):
+            code, err = self.run_check([user("直して"), assistant("★ 済み: プルリクを出しました。"), notice, assistant("★ 続けます。")])
+            self.assertEqual(code, 2, notice)
+            self.assertIn("「プルリク」→「PR」", err)
+
     def test_retry_and_off_pass(self):
         rows = [user("直して"), assistant("プルリク")]
         self.assertEqual(self.run_check(rows, active=True)[0], 0)
@@ -184,6 +193,46 @@ class Hooks(unittest.TestCase):
         self.assertNotIn("Routine", r.stdout)
         self.assertNotIn("b.py", r.stdout)
         self.assertIn("用語 注意 1 件", r.stdout)
+
+    def test_diff_sees_documents_with_japanese_names_or_spaces(self):
+        # git は、日本語などの名前に引用符を付けて出す。そのまま読むか、空白で区切ると、その名前のファイルは無いので、文書が検査から黙って抜ける
+        repo = self.dir / "repo"
+        repo.mkdir()
+        g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
+        g("init", "-q", "-b", "main")
+        (repo / "a.md").write_text("x\n", encoding="utf-8")
+        g("add", "."), g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "a")
+        names = ["メモ.md", "a b.md", "メモ 2.txt"]
+        for n in names:
+            (repo / n).write_text("プルリクを足した行\n", encoding="utf-8")
+        try:  # UTF-8 でない名前が 1 つあっても、そこで落ちずに、ほかの文書を見る
+            with open(os.path.join(os.fsencode(str(repo)), b"bad\xff.md"), "wb") as f:
+                f.write(b"x\n")
+        except (OSError, ValueError):
+            pass  # この環境では、その名前のファイルを作れない
+        g("add", ".")
+        r = subprocess.run([sys.executable, str(TERMS), "--diff", "HEAD"], cwd=str(repo), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for n in names:
+            self.assertIn(f" {n}:1 「プルリク」→「PR」", r.stdout)
+        self.assertIn("用語 注意 3 件", r.stdout)
+
+    def test_diff_ignores_git_color_and_external_diff_settings(self):
+        # 差分の行に色の記号が付くと「@@」の行を読めず、追跡している変えた文書が黙って検査から抜ける。diff.external でも差分の形が変わる
+        for conf in ("color.ui=always", "color.diff=always", "diff.external=true"):
+            with self.subTest(conf=conf):
+                repo = self.dir / ("repo-" + conf.replace(".", "-").replace("=", "-"))
+                repo.mkdir()
+                g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
+                g("init", "-q", "-b", "main")
+                (repo / "a.md").write_text("x\n", encoding="utf-8")
+                g("add", "."), g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "a")
+                g("config", *conf.split("=", 1))
+                (repo / "a.md").write_text("x\nプルリクを足した行\n", encoding="utf-8")
+                r = subprocess.run([sys.executable, str(TERMS), "--diff", "HEAD"], cwd=str(repo), capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("a.md:2 「プルリク」→「PR」", r.stdout)
+                self.assertIn("用語 注意 1 件", r.stdout)
 
 
 if __name__ == "__main__":

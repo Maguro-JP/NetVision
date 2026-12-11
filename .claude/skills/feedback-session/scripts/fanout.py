@@ -34,7 +34,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MODELS_MD = HERE.parent / "references" / "models.md"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-EFFORT_DEFAULT = {"難しい": "high", "普通": "medium", "易しい": "low"}  # 表に欄が無いときの値。私の推測
+EFFORT_DEFAULT = {"難しい": "low", "普通": "low", "易しい": "low"}  # 表に欄が無いときの値。サブは標準（medium）以下で、できるだけ最低
 LEVELS = ("易しい", "普通", "難しい")
 SAME = "親と同じ"
 DEFAULT_MAX = 3        # 束の上限（私の推測。レート制限は全部のセッションで共有する）
@@ -99,7 +99,7 @@ def load_models(path: Path = MODELS_MD) -> dict:
 
 
 def effort_of(level: str, cell: str = "") -> str:
-    """表のエフォートの欄。欄が無い古い表と、決まった語でない値は、難易度ごとの値にする（難しい high、普通 medium、易しい low）。"""
+    """表のエフォートの欄。欄が無い古い表と、決まった語でない値は、low にする（サブは、できるだけ最低のエフォートで動かす）。"""
     cell = (cell or "").strip().lower()
     return cell if cell in EFFORTS else EFFORT_DEFAULT.get(level, "medium")
 
@@ -306,7 +306,7 @@ def prompt(b: dict, *, repo: str, branch: str) -> str:
     lines += ["足したい記録（教訓、README の行、週報の行）と、触らない場所の直しは、最後の報告に書いてください。親が書きます。",
               "", "# ブランチと push（大事）"] + [f"- {r.format(branch=branch)}" for r in RULES_PUSH]
     lines += ["", "# やらないこと", "。".join(RULES_DONT) + "。",
-              "", "# 検査と終わり", "変えたスクリプトのテストと、リポジトリの検査（あれば ./scripts/validate.sh）を通す。長いコマンドは run_in_background で、出力はファイルへ。sleep や polling をしない。",
+              "", "# 検査と終わり", "変えたスクリプトのテストだけを通す。リポジトリ全体の検査（./scripts/validate.sh、precheck、テスト一式）は、親が取り込んだあとに 1 回通すので、動かさない。予算: ツールの往復には上限がある（フックが数え、近づくと知らせる）。ファイルは探してから要る範囲だけ読み、同じ調べ物を繰り返さず、報告は 10 行までにする。長いコマンドは run_in_background で、出力はファイルへ。sleep や polling をしない。",
               "週の上限に当たりそうなら、途中でもコミットして push し、報告して止まる。", REPORT.format(title=b["topic"], branch=branch)]
     return "\n".join(lines)
 

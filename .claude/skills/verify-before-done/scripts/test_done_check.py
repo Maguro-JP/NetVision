@@ -310,5 +310,264 @@ class DoneCheck(unittest.TestCase):
         self.assertEqual(m["unbacked"], [])
 
 
+def use(cid: str, name: str, **inp) -> dict:
+    return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": cid, "name": name, "input": inp}]}}
+
+
+def res(cid: str, text: str, error: bool = False, **extra) -> dict:
+    return dict({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": cid, "content": text, "is_error": error}]}}, **extra)
+
+
+def said(text: str) -> dict:
+    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+
+
+def write_rows(path: Path, rows) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+
+AGENT = [use("a1", "Agent", prompt="表を直す担当"), res("a1", "表を直しました。テストは 12 passed でした。abc1234 を push しました（main -> main）。")]
+OWN = [use("b1", "Bash", command="python3 -m pytest -q"), res("b1", "12 passed in 0.5s")]
+HANDED = {"type": "user", "origin": {"kind": "peer", "from": "a1"}, "isMeta": True,
+          "message": {"content": "[Subagent hand-back] The report follows:\n  違う形でした。直しません。テストは 12 passed でした。"}}
+
+
+class AgentReports(unittest.TestCase):
+    """担当の報告は、主張であって根拠ではない。親の側（Stop）と、エージェントの終わりの両方で見る。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.state = self.dir / "state"
+        self.n = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def hook(self, payload: dict):
+        env = dict(os.environ, DONE_CHECK_STATE=str(self.state))
+        env.pop("DONE_CHECK_OFF", None)
+        r = subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(payload), capture_output=True, text=True, env=env)
+        return r.returncode, r.stderr
+
+    # 親の側
+    def stop(self, rows, user: str = "表を直して"):
+        self.n += 1
+        t = self.dir / f"main{self.n}.jsonl"
+        write_rows(t, [{"type": "user", "message": {"content": user}}, *rows])
+        return self.hook({"hook_event_name": "Stop", "transcript_path": str(t), "stop_hook_active": False, "session_id": f"p{self.n}"})
+
+    def test_agent_result_alone_does_not_back_a_claim(self):
+        for claim in ("🔵 テストが通りました。tests/a.py", "🔵 abc1234 を push しました。", "🔵 結果を確認しました。tests/a.py", "✅ 検査: tests/a.py"):
+            with self.subTest(claim=claim):
+                code, err = self.stop([*AGENT, said(claim)])
+                self.assertEqual(code, 2)
+                self.assertIn("担当（Agent）の報告か、報告が届く前の出力にしか無い", err)
+                self.assertIn("「担当の報告では」と書いて伝える", err)
+
+    def test_relayed_report_passes(self):
+        for claim in ("🔵 担当の報告では、テストが通りました。tests/a.py", "🔵 エージェントの報告によると、abc1234 を push しました。"):
+            with self.subTest(claim=claim):
+                self.assertEqual(self.stop([*AGENT, said(claim)]), (0, ""))
+
+    def test_own_output_after_the_report_passes(self):
+        self.assertEqual(self.stop([*AGENT, *OWN, said("🔵 テストが通りました。tests/a.py")]), (0, ""))
+
+    def test_own_output_before_the_report_does_not_back_a_later_claim(self):
+        # 取り込んだあとに、自分で 1 回確かめる。報告が届く前の出力は、届いたあとの完了の語の根拠にしない
+        code, err = self.stop([*OWN, *AGENT, said("🔵 テストが通りました。tests/a.py")])
+        self.assertEqual(code, 2)
+        self.assertIn("報告が届く前の出力にしか無い", err)
+        self.assertEqual(self.stop([*OWN, *AGENT, said("🔵 担当の報告では、テストが通りました。tests/a.py")]), (0, ""))
+
+    def test_reply_before_the_report_is_not_sent_back_again(self):
+        # 報告が届く前に書いた文は、その前の出力で通っている。届いた報告で、前の返答を差し戻し直さない
+        rows = [*OWN, said("🔵 テストが通りました。tests/a.py"), *AGENT, said("🔵 担当の報告を読んでいます。")]
+        self.assertEqual(self.stop(rows), (0, ""))
+
+    def test_relay_words_without_a_report_do_not_pass(self):
+        # 担当の報告が無いターンで語だけを書いても、根拠にならない
+        code, err = self.stop([use("b1", "Bash", command="ls"), res("b1", "a.py"), said("🔵 担当の報告では、テストが通りました。tests/a.py")])
+        self.assertEqual(code, 2)
+        self.assertIn("通った結果", err)
+
+    def test_claim_the_report_does_not_back_is_still_blocked(self):
+        code, err = self.stop([*AGENT, said("🔵 担当の報告では、PR #3 をマージしました。")])
+        self.assertEqual(code, 2)
+        self.assertIn("マージの結果が無い", err)
+
+    def test_background_launch_is_not_a_report(self):
+        launch = [use("a1", "Agent", prompt="x", run_in_background=True),
+                  res("a1", "Async agent launched successfully. OK", toolUseResult={"status": "async_launched"})]
+        code, err = self.stop([*launch, said("🔵 担当の報告では、テストが通りました。tests/a.py")])
+        self.assertEqual(code, 2)
+        self.assertIn("通った結果", err)
+
+    def test_handed_back_report_is_a_report_not_a_human_turn(self):
+        # 届いた報告を人の発言に数えると、報告の中の語（違う、しません）が、訂正や指示として読まれる
+        rerun = [use("b2", "Bash", command="python3 -m pytest -q"), res("b2", "12 passed in 0.5s")]
+        self.assertEqual(self.stop([HANDED, *rerun, said("🔵 しかし、テストが通りました。tests/a.py")]), (0, ""))
+        code, err = self.stop([*OWN, HANDED, said("🔵 テストが通りました。tests/a.py")])
+        self.assertEqual(code, 2)
+        self.assertIn("担当（Agent）の報告か、報告が届く前の出力にしか無い", err)
+        self.assertNotIn("反論", err)
+        self.assertEqual(self.stop([HANDED, said("🔵 担当の報告では、テストが通りました。tests/a.py")]), (0, ""))
+
+    def test_failure_in_report_contradicts_a_pass_claim(self):
+        failed = [use("a1", "Agent", prompt="x"), res("a1", "Ran 3 tests\n\nFAILED (failures=1)")]
+        code, err = self.stop([*failed, said("🔵 担当の報告では、テストが通りました。tests/a.py")])
+        self.assertEqual(code, 2)
+        self.assertIn("FAILED", err)
+
+    # エージェントの終わり
+    def agent_file(self, rows, agent: str = "abc123"):
+        main = self.dir / "sess.jsonl"
+        write_rows(main, [{"type": "user", "message": {"content": "親の発言"}}, said("親の返答。テストが通りました。")])
+        path = self.dir / "sess" / "subagents" / f"agent-{agent}.jsonl"
+        write_rows(path, [dict(r, isSidechain=True) for r in [{"type": "user", "message": {"content": "表を直す担当です。"}}, *rows]])
+        return main, path
+
+    def handback(self, rows, report: str, **extra):
+        main, _ = self.agent_file(rows)
+        return self.hook(dict({"hook_event_name": "PreToolUse", "tool_name": "SubagentHandback", "tool_input": {"message": report},
+                               "transcript_path": str(main), "agent_id": "abc123", "agent_type": "general-purpose", "session_id": "s1"}, **extra))
+
+    def subagent_stop(self, rows, report: str, **extra):
+        main, path = self.agent_file(rows)
+        return self.hook(dict({"hook_event_name": "SubagentStop", "stop_hook_active": False, "agent_transcript_path": str(path),
+                               "last_assistant_message": report, "transcript_path": str(main), "agent_id": "abc123",
+                               "agent_type": "general-purpose", "session_id": "s1"}, **extra))
+
+    def test_report_without_output_is_sent_back_in_one_line(self):
+        look = [use("b1", "Bash", command="ls"), res("b1", "a.py")]
+        for send in (self.handback, self.subagent_stop):
+            with self.subTest(send=send.__name__):
+                code, err = send(look, "tests/a.py を直し、テストが通りました。abc1234 を push しました。")
+                self.assertEqual(code, 2)
+                self.assertEqual(len(err.strip().splitlines()), 1)
+                self.assertIn("通った結果", err)
+                self.assertIn("push の結果が無い", err)
+                self.assertIn("報告を出し直す", err)
+
+    def test_report_backed_by_the_agents_own_output_passes(self):
+        work = [use("e1", "Edit", file_path="tests/a.py"), res("e1", "ok"), *OWN,
+                use("b2", "Bash", command="git push"), res("b2", "   1a2b3c4..5d6e7f8  HEAD -> main")]
+        report = "tests/a.py を直し、テストが通りました。5d6e7f8 を push しました。"
+        self.assertEqual(self.handback(work, report), (0, ""))
+        self.assertEqual(self.subagent_stop(work, report), (0, ""))
+
+    def test_honest_report_and_plain_report_pass(self):
+        look = [use("b1", "Bash", command="ls"), res("b1", "a.py")]
+        self.assertEqual(self.handback(look, "tests/a.py を書きました。動かしては確かめていない。"), (0, ""))
+        self.assertEqual(self.handback(look, "原因は列の数え方です（tests/a.py:12）。"), (0, ""))
+
+    def test_conversation_shape_is_not_checked_on_reports(self):
+        # 経過・予定・❓ の数・マークの無い行は、会話の形。報告には掛けない
+        report = "🔵 進み: 調べています。\n❓ A か。\n❓ B か。\n通ったら続きを直します。"
+        self.assertEqual(self.handback([use("b1", "Bash", command="ls"), res("b1", "a.py")], report), (0, ""))
+
+    def test_report_is_sent_back_only_once(self):
+        claim = "テストが通りました。tests/a.py"
+        look = [use("b1", "Bash", command="ls"), res("b1", "a.py")]
+        denied = [*look, use("h1", "SubagentHandback", message=claim), res("h1", "PreToolUse:SubagentHandback hook error: 報告に", error=True)]
+        self.assertEqual(self.handback(denied, claim), (0, ""))  # 差し戻したあとの出し直しは通す
+        delivered = [*look, use("h1", "SubagentHandback", message="x"), res("h1", '{"success":true,"message":"Report delivered to your caller."}')]
+        self.assertEqual(self.handback(delivered, claim)[0], 2)  # 届いたあとの、次の仕事の報告は見る
+        self.assertEqual(self.subagent_stop(look, claim, stop_hook_active=True), (0, ""))
+        self.assertEqual(self.subagent_stop(delivered, claim), (0, ""))  # 報告は SubagentHandback で見ている
+
+    def test_inputs_that_are_not_an_agent_report_pass(self):
+        look = [use("b1", "Bash", command="ls"), res("b1", "a.py")]
+        claim = "テストが通りました。tests/a.py"
+        self.assertEqual(self.subagent_stop(look, claim, agent_type=""), (0, ""))  # Claude Code の中のエージェント
+        self.assertEqual(self.handback(look, claim, tool_name="Bash"), (0, ""))  # ほかのツールの PreToolUse を、親の Stop として見ない
+        self.assertEqual(self.handback(look, claim, agent_id="none"), (0, ""))  # エージェントの記録が無い
+        self.assertEqual(self.subagent_stop(look, "   "), (0, ""))
+
+    def test_agent_check_leaves_the_parents_state_alone(self):
+        self.handback([use("b1", "Bash", command="ls"), res("b1", "a.py")], "テストが通りました。tests/a.py")
+        self.assertFalse(self.state.exists())  # 親の数と、前の Stop で見た所の控えに書かない
+
+    def test_real_shape_of_derived_transcript_path(self):
+        # エージェントの記録は、親の記録の隣の <名前>/subagents/agent-<agent_id>.jsonl。agent- の付いた ID でも同じ場所を見る
+        look = [use("b1", "Bash", command="ls"), res("b1", "a.py")]
+        self.assertEqual(self.handback(look, "テストが通りました。tests/a.py", agent_id="agent-abc123")[0], 2)
+
+
+SOURCE = 'MERGED = json.dumps({"merged": True, "message": "Pull Request successfully merged"})\n# 12 passed\nself.assertEqual(code, 0)  # OK\n'
+CLAIMS = ("🔵 PR #3 をマージしました。", "🔵 テストが通りました。tests/a.py")
+
+
+class ReadIsNotAResult(unittest.TestCase):
+    """読んだファイルの中の文は、その操作をした結果ではない（B-083）。
+
+    テストのソースや帳簿には「successfully merged」「12 passed」「OK」の文がある。読んだだけで、マージした・通ったの根拠に数えると、
+    根拠の無い完了が通る。根拠に数えるのは、操作をしたツールの結果と、出力のファイル（ログ、裏で動かしたコマンドの出力）を読んだ結果。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.n = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def stop(self, rows):
+        self.n += 1
+        t = self.dir / f"t{self.n}.jsonl"
+        write_rows(t, [{"type": "user", "message": {"content": "表を直して"}}, *rows])
+        env = dict(os.environ, DONE_CHECK_STATE=str(self.dir / "state"))
+        env.pop("DONE_CHECK_OFF", None)
+        r = subprocess.run([sys.executable, "-I", str(HOOK)], capture_output=True, text=True, env=env,
+                           input=json.dumps({"hook_event_name": "Stop", "transcript_path": str(t), "stop_hook_active": False, "session_id": f"r{self.n}"}))
+        return r.returncode, r.stderr
+
+    def test_file_content_that_was_only_read_is_not_evidence(self):
+        reads = {"Read でソースを読む": use("c1", "Read", file_path="/repo/tests/test_gates.py"),
+                 "Grep でソースを探す": use("c1", "Grep", pattern="merged", path="tests"),
+                 "sed -n でソースを見る": use("c1", "Bash", command="sed -n 1,110p .claude/skills/common-sense/scripts/test_gates.py"),
+                 "grep と tail で帳簿を見る": use("c1", "Bash", command="grep -n \"^## B-0\\|merged\" docs/reports/bugs.md | tail -30"),
+                 "cd して cat": use("c1", "Bash", command="cd /repo && cat tests/test_gates.py"),
+                 "Edit の結果に出るファイルの一部": use("c1", "Edit", file_path="/repo/tests/test_gates.py", old_string="a", new_string="b"),
+                 "echo で書いただけの文": use("c1", "Bash", command="echo \"12 passed, successfully merged\"")}
+        for name, call in reads.items():
+            for claim in CLAIMS:
+                with self.subTest(name=name, claim=claim):
+                    self.assertEqual(self.stop([call, res("c1", SOURCE), said(claim)])[0], 2)
+
+    def test_results_of_the_operation_are_still_evidence(self):
+        ran = {"テストを動かした出力": (use("c1", "Bash", command="python3 -m pytest -q 2>&1 | tail -3"), "12 passed in 0.5s"),
+               "裏で動かした出力のファイルを Read で読む": (use("c1", "Read", file_path="/tmp/claude-0/x/tasks/b1.output"), "12 passed in 0.5s\nexit=0"),
+               "ログを tail で読む": (use("c1", "Bash", command="D=/tmp/x/scratchpad; tail -3 $D/t_done.log"), "12 passed in 0.5s\nexit=0"),
+               "ログを cat で読む": (use("c1", "Bash", command="cat build/test.log"), "Ran 7 tests\n\nOK"),
+               "ログを Grep で探す": (use("c1", "Grep", pattern="passed", path="/tmp/x/run_tests.log"), "12 passed in 0.5s"),
+               "動かして、結果を echo する": (use("c1", "Bash", command="./scripts/validate.sh > /dev/null; echo exit=$?"), "exit=0"),
+               "名前の分からないツール": ({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}}, "12 passed")}
+        for name, (call, out) in ran.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.stop([call, res("c1", out), said(CLAIMS[1])]), (0, ""))
+        merged = [use("c1", "Bash", command="gh api -X PUT repos/o/r/pulls/3/merge --jq .merged"), res("c1", '{"merged": true}')]
+        self.assertEqual(self.stop([*merged, said(CLAIMS[0])]), (0, ""))
+
+    def test_reading_still_backs_a_look_or_edit_claim(self):
+        # 読んだ・直したの根拠は、呼んだツールの名前。出力の中身ではないので、今までどおり通る
+        self.assertEqual(self.stop([use("c1", "Read", file_path="/repo/a.py"), res("c1", "x = 1"), said("🔵 a.py を確認しました。")]), (0, ""))
+        self.assertEqual(self.stop([use("c1", "Edit", file_path="/repo/a.py"), res("c1", "updated"), said("🔵 a.py を直しました。")]), (0, ""))
+
+    def test_agents_report_is_checked_the_same_way(self):
+        main = self.dir / "sess.jsonl"
+        write_rows(main, [{"type": "user", "message": {"content": "親の発言"}}])
+        rows = [{"type": "user", "message": {"content": "表を直す担当です。"}}, use("c1", "Read", file_path="/repo/tests/test_gates.py"), res("c1", SOURCE)]
+        write_rows(self.dir / "sess" / "subagents" / "agent-abc123.jsonl", [dict(r, isSidechain=True) for r in rows])
+        env = dict(os.environ, DONE_CHECK_STATE=str(self.dir / "state"))
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "SubagentHandback", "tool_input": {"message": "PR #3 をマージしました。"},
+                   "transcript_path": str(main), "agent_id": "abc123", "agent_type": "general-purpose", "session_id": "s1"}
+        r = subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(payload), capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("マージの結果が無い", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

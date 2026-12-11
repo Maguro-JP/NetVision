@@ -100,6 +100,8 @@ description: 当たり前のことをやる・おかしいことをおかしい�
 
 - `COMMON_SENSE_OFF=1` で 5 本とも止まる（ユーザーが自分の手で入れる）
 - 止めるフックの文は 1 行。差し戻されたら、足りない 1 行だけを足す。`stop_hook_active` が真なら通す
+- `guess_gate.py` は、エージェントの終わり（`SubagentStop` と、`SubagentHandback` の `PreToolUse`）にも登録できる。エージェントの報告の推測の語を、
+  そのエージェントの記録の全部の調べる呼び出しと突き合わせる。差し戻しは 1 回だけ（見分けは verify-before-done の `agent_report.py`）
 - PostToolUse は成功したツールでしか動かない。失敗は PostToolUseFailure に来る。この登録が無いリポジトリでは、
   `odd_nudge.py` が次に成功した呼び出しのときに、会話の記録から失敗を拾う
 - `odd_nudge.py` は、探した結果（`cd … && grep …`、`cat x | grep …`）、ソースコードのファイルの中身（`sed -n 1,80p x.py`）、

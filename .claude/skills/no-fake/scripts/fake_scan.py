@@ -757,12 +757,39 @@ def diff_texts(path: str, old, new) -> FileDiff:
     return fd
 
 
+C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
+QUOTED = r'((?:[^"\\]|\\.)*)"'
+DIFF_HEAD = re.compile(rf'diff --git (?:"a/{QUOTED}|a/(.*?)) (?:"b/{QUOTED}|b/(.*))$')
+
+
+def unquote(name: str) -> str:
+    """git が引用符を付けて出した名前の中身（C の書き方、バイトは 8 進）を、元の名前に戻す。"""
+    raw = re.sub(rb"\\([0-7]{3}|.)",
+                 lambda m: bytes([int(m.group(1), 8)]) if len(m.group(1)) == 3 else C_ESCAPES.get(m.group(1), m.group(1)),
+                 name.encode("utf-8", "replace"))
+    return raw.decode("utf-8", "replace")
+
+
+def diff_names(line: str):
+    """差分の見出し（diff --git a/前の名前 b/今の名前）から、(前の名前, 今の名前) を返す。読めなければ None。
+
+    git は、引用符・バックスラッシュ・改行のある名前を "b/q\\"uote.py" の形で出す（前の名前と今の名前に、別々に付く）。
+    そのまま読むと、その名前のファイルは無いので、足した行が検査から黙って抜ける。引用符を解いて、元の名前に戻す。
+    """
+    m = DIFF_HEAD.match(line)
+    if not m:
+        return None
+    old = unquote(m.group(1)) if m.group(1) is not None else m.group(2)
+    new = unquote(m.group(3)) if m.group(3) is not None else m.group(4)
+    return old, new
+
+
 def parse_diff(text: str) -> list:
     files, cur, new_ln, old_ln, hunk = [], None, 0, 0, 0
     for line in text.splitlines():
         if line.startswith("diff --git "):
-            m = re.match(r'diff --git "?a/(.*?)"? "?b/(.*?)"?$', line)
-            cur = FileDiff(m.group(2) if m else line.split(" b/")[-1], old_path=m.group(1) if m else "")
+            m = diff_names(line)
+            cur = FileDiff(m[1] if m else line.split(" b/")[-1], old_path=m[0] if m else "")
             files.append(cur)
         elif cur is None:
             continue
@@ -803,7 +830,9 @@ def merge_base(root, base: str) -> str:
 
 def git_diffs(root, base: str) -> list:
     """分かれ目から今の作業ツリーまでの差分（コミット済みと、まだコミットしていない物と、追跡していない新しいファイル）。"""
-    code, out = git(root, "diff", "-U0", "-M", "--no-color", "--no-ext-diff", merge_base(root, base))
+    # 名前の前の字を a/ と b/ に決める。diff.noprefix や diff.mnemonicPrefix を設定した手元では前の字が変わり、
+    # 見出しの名前を読めずに、足した行が検査から黙って抜けるため（引数は設定より優先される）
+    code, out = git(root, "diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", merge_base(root, base))
     files = parse_diff(out) if code == 0 else []
     code, out = git(root, "ls-files", "-z", "--others", "--exclude-standard")
     for rel in [p for p in out.split("\0") if p] if code == 0 else []:

@@ -19,8 +19,10 @@ CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".bash"}
 IGNORE_LINE = "code-check: ignore"
 IGNORE_FILE = "code-check: ignore-file"
 SEV_ORDER = {"重大": 0, "注意": 1, "情報": 2}
-# 配った先にスキルが無いとき、Ciel の clone の物を使う（repo_check.py と同じ決まり）
-CIEL_SKILLS = Path(os.environ.get("CIEL_ROOT", "/home/user/Ciel")) / ".claude" / "skills"
+# 配った先にスキルが無いとき、Ciel の clone の物を使う。CIEL_ROOT が無ければ、このスクリプトを置いた clone のスキル
+# （別の場所に置いた clone でも動くように、場所を決め打ちにしない）
+CIEL_SKILLS = (Path(os.environ["CIEL_ROOT"]) / ".claude" / "skills" if os.environ.get("CIEL_ROOT")
+               else Path(__file__).resolve().parents[2])
 
 
 @dataclass
@@ -45,7 +47,8 @@ def run(cmd, cwd, timeout=300, env=None):
     if env:
         e.update(env)
     try:
-        r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, env=e)
+        # errors="replace": -z で受けた一覧に UTF-8 でない名前が 1 つあっても、そこで落ちずに、ほかのファイルを見る
+        r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, errors="replace", timeout=timeout, env=e)
         return r.returncode, (r.stdout + r.stderr)
     except subprocess.TimeoutExpired:
         return 124, "timeout"
@@ -112,28 +115,64 @@ def merge_base(root: Path, base: str) -> str:
 
 def changed(root: Path, base: str) -> list:
     """base との分かれ目から変わったファイル（コミット済みと作業ツリーの両方）と、追跡していない新しいファイル。"""
+    # 一覧は -z で受ける。日本語などの名前に git が引用符を付けて出し、その名前のファイルは無いので、検査から黙って抜けるため
     names = set()
-    out = git(root, "diff", "--name-only", "--diff-filter=ACMR", merge_base(root, base))
-    names.update(l for l in out.splitlines() if l.strip())
-    out = git(root, "ls-files", "--others", "--exclude-standard")
-    names.update(l for l in out.splitlines() if l.strip())
+    out = git(root, "diff", "--name-only", "-z", "--diff-filter=ACMR", merge_base(root, base))
+    names.update(p for p in out.split("\0") if p)
+    out = git(root, "ls-files", "-z", "--others", "--exclude-standard")
+    names.update(p for p in out.split("\0") if p)
     return sorted(p for p in names if not is_skipped(p) and (root / p).is_file())
 
 
+C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
+
+
+def added_path(line: str):
+    """差分の「+++ b/名前」の行から、ファイルの名前を返す。その行でなければ None。
+
+    git は、日本語・引用符・バックスラッシュのある名前を "b/\\350\\250\\210.py" の形（C の書き方、バイトは 8 進）で出し、
+    空白のある名前の後ろにはタブを付ける。そのまま読むと、そのファイルの変えた行が分からなくなるので、元の名前に戻す
+    （secret-leak-check の scan.py と同じ読み方）。
+    """
+    if line.endswith("\t"):
+        line = line[:-1]
+    if line.startswith("+++ b/"):
+        return line[6:]
+    if line.startswith('+++ "b/') and line.endswith('"'):
+        raw = re.sub(rb"\\([0-7]{3}|.)",
+                     lambda m: bytes([int(m.group(1), 8)]) if len(m.group(1)) == 3
+                     else C_ESCAPES.get(m.group(1), m.group(1)),
+                     line[7:-1].encode("utf-8", "replace"))
+        return raw.decode("utf-8", "replace")
+    return None
+
+
+# 差分の形は git の設定で変わる。色の記号、外の diff、名前の前の字（diff.noprefix、diff.mnemonicPrefix）を、
+# 設定に関わらず同じ形にそろえる。そろえないと、設定のある人の手元でだけ、名前の行を読めなくなる
+DIFF_FORMAT = ["-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]
+
+
 def changed_lines(root: Path, base: str) -> dict:
-    """base との分かれ目から変わった行。{相対パス: 行番号の集合}。追跡していない新しいファイルは入らない（全部の行が新しい）。"""
-    out, cur = {}, None
-    for line in git(root, "diff", "-U0", "--diff-filter=ACMR", merge_base(root, base)).splitlines():
-        if line.startswith("+++ "):
-            p = line[4:].strip()
-            cur = p[2:] if p.startswith("b/") else None
-            if cur:
-                out.setdefault(cur, set())
-        elif line.startswith("@@") and cur:
+    """base との分かれ目から変わった行。{相対パス: 行番号の集合}。追跡していない新しいファイルは入らない（全部の行が新しい）。
+
+    名前の行（+++ b/名前）は、ファイルごとの見出し（diff --）から最初の @@ までにだけ出る。@@ のあとの「+++」で始まる行は、
+    足した行の中身。行の頭だけで見分けると、「++ b/…」で始まる中身を名前の行と読み、後ろのかたまりの行を、中身に書かれた
+    名前に付けてしまう（secret-leak-check の scan.py、content-audit の audit.py と同じ見分け方）。
+    """
+    out, cur, in_hunk = {}, None, False
+    for line in git(root, "diff", *DIFF_FORMAT, "--diff-filter=ACMR", merge_base(root, base)).splitlines():
+        if line.startswith("diff --"):
+            cur, in_hunk = None, False
+        elif line.startswith("@@"):
+            in_hunk = True
             m = re.search(r"\+(\d+)(?:,(\d+))?", line)
-            if m:
+            if m and cur:
                 start, n = int(m.group(1)), int(m.group(2) or 1)
                 out[cur].update(range(start, start + n))
+        elif not in_hunk and line.startswith("+++ "):
+            cur = added_path(line)
+            if cur:
+                out.setdefault(cur, set())
     return out
 
 

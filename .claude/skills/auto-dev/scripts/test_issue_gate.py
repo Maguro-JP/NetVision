@@ -130,6 +130,9 @@ class Gate(unittest.TestCase):
         self.assertEqual(self.gate([human(ROUTINE), *bash(1, run, "Exit code 3\n" + failed, error=True), *bash(2, COMMIT)])[0], 0)
         self.assertEqual(self.gate([human(ROUTINE), *bash(1, run + "; echo exit=$?", failed + "\nexit=3"), *bash(2, COMMIT)])[0], 0)
         self.assertEqual(self.gate([human(ROUTINE), *bash(1, run, "Exit code 3", error=True), *bash(2, COMMIT)])[0], 0)  # 理由の行が記録に無くても、終了コードで分かる
+        # Issue を作る側（file）が 3 で終わったのは、読もうとして読めなかったのとは違う。読んだ記録が無ければ差し戻す
+        make = "python3 .claude/skills/auto-dev/scripts/issues.py file --all"
+        self.assertEqual(self.gate([human(ROUTINE), *bash(1, make, "Exit code 3\n❌ Issue: 作れない（gh api が失敗した）", error=True), *bash(2, COMMIT)])[0], 2)
         # 終了コード 1 は、読めて、手の要る物があったという意味。読んだ記録（mark）が無ければ差し戻す
         self.assertEqual(self.gate([human(ROUTINE), *bash(1, run, "Exit code 1\nopen の Issue（o/r）: 3 件。手の要る物 3 件", error=True), *bash(2, COMMIT)])[0], 2)
         self.record(failed_hours=1)

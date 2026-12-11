@@ -15,9 +15,9 @@
   a. 裏で動いているエージェント（Agent の run_in_background で立て、終わりの通知がまだ来ていない物）が 0 本
   b. bug-squad の squad.py --check が 1（担当の無い致命的・重いがある）。squad.py が無いリポジトリでは見ない
 通る行（返答の中）:
-  「🔵 エージェント: 立てない（理由）」。a は理由に サイクルの終わり・上限・停止 のどれか、b は 上限・停止 のどれかがあるとき。
+  「🔵 エージェント: 立てない（理由）」。a は理由に サイクルの終わり・上限・予算・停止 のどれか、b は 上限・予算・停止 のどれかがあるとき。
   変わりが無いことは、立てない理由にしない（常にエージェントを稼働させる）。
-  理由が上限だけのときは、そのターンに親が自分で実装した跡（Edit・Write・NotebookEdit の呼び出しか、Bash の git commit・git push）か、
+  理由が上限か予算（token-efficiency の agent_budget.py）だけのときは、そのターンに親が自分で実装した跡（Edit・Write・NotebookEdit の呼び出しか、Bash の git commit・git push）か、
   「❌ できない」で始まる行（止められた層の名前と試した経路）があるときだけ通す。上限は、実装を止める・待つ・放置する理由にならない
   「❌ auto-dev 停止: …」（全体を止めた）
   b は、bug-squad の「🔵 担当: <理由>」と bug-first の「🔵 バグ: <理由>」でも通る（同じ件に、通る行を 2 種類求めない）
@@ -55,7 +55,7 @@ ESCAPE = re.compile(r"(?m)^\s*[🔵❕]\s*エージェント[:：]\s*立てな�
 STOPPED = re.compile(r"(?m)^\s*❌\s*auto-dev\s*停止[:：]")
 ANY_REASON = re.compile(r"(?:サイクル|周)の終わり|停止|止め")  # 周は CLAUDE.md の言い方。文書はサイクルに揃える（glossary.md）
 BUG_REASON = re.compile(r"停止|止め")
-LIMIT_REASON = re.compile(r"上限")  # この理由だけのときは、親が自分で実装した跡が要る
+LIMIT_REASON = re.compile(r"上限|予算")  # この理由だけのときは、親が自分で実装した跡が要る
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 GIT_WRITE = re.compile(r"\bgit\b[^\n;|&]*?\s(?:commit|push)\b")
 CANNOT = re.compile(r"(?m)^\s*❌\s*できない")  # 止められて実装できなかったことを書いた行（❌ できない: 層の名前、試した経路）。落ちた検査を知らせる ❌ の行では通さない
@@ -257,7 +257,7 @@ def main() -> int:
     if squad_gate_blocks(d, root):
         return 0  # squad_gate.py の 1 行に任せる。担当を立てれば、こちらの「0 本」も通る
     if limit and not carried:
-        print("上限でエージェントを立てないサイクルは、親が自分で実装して終える（このターンに、編集も commit も push も無い）。"
+        print("上限や予算でエージェントを立てないサイクルは、親が自分で実装して終える（このターンに、編集も commit も push も無い）。"
               "止められたなら「❌ できない: 層の名前、試した経路」を 1 行書く（auto-dev）", file=sys.stderr)
         return 2
     fix = ("agents.py plan の顔ぶれを Agent（run_in_background、isolation: worktree）で立てる。"

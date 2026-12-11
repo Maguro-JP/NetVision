@@ -151,6 +151,22 @@ class Check(unittest.TestCase):
         items, _ = self.run_check(GOOD.replace("ファイルを 1 本のコマンドで整えるツールです。", "あ" * 130))
         self.assertEqual(items["1 文"]["status"], "注意")
 
+    def test_main_languages_count_files_with_japanese_names(self):
+        # git は、日本語などの名前に引用符を付けて出す。そのまま読むと、拡張子が合わずに、そのファイルが言語の数から黙って抜ける
+        import subprocess
+        from readme_check import main_languages
+        for n in ("道具.py", "計算.py", "a.js", "b.js", "c.js"):  # setUp の app.py と b.py を足して、Python 4、JavaScript 3
+            (self.root / n).write_text("x\n", encoding="utf-8")
+        try:  # UTF-8 でない名前が 1 つあっても、そこで落ちずに、ほかのファイルを数える
+            with open(os.path.join(os.fsencode(str(self.root)), b"bad\xff.py"), "wb") as f:
+                f.write(b"x\n")
+        except (OSError, ValueError):
+            pass  # この環境では、その名前のファイルを作れない
+        (self.root / ".git").rmdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        self.assertEqual([n for n, _ in main_languages(self.root)], ["Python", "JavaScript"])
+
     def test_cli_diff_mode(self):
         import subprocess
         self.readme.write_text(GOOD, encoding="utf-8")

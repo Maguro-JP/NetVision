@@ -300,6 +300,38 @@ class Diff(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out.strip().splitlines()[-1], "見せかけの確認: 重大 1 / 注意 0")
 
+    def test_files_with_a_quote_in_their_names_are_judged_under_their_own_names(self):
+        # git は、引用符のある名前に引用符を付け、中の引用符を \" と書いて出す。そのまま読むと、その名前のファイルは無いので、足した行が検査から黙って抜ける
+        bad = "\n\ndef more():\n    try:\n        go()\n    except Exception:\n        pass\n\n\nmore()\n"
+        names = ['app/q"uote.py', 'app/設定 "新".py']
+        long = "".join(f"v{i} = {i}\n" for i in range(30))  # 名前を変えたと git が読めるだけの、同じ中身
+        try:
+            r = Repo({**{n: "x = 1\n" for n in names}, "app/plain.py": long})
+        except OSError:
+            self.skipTest("この環境では、引用符のある名前のファイルを作れない")
+        r.write({n: "x = 1\n" + bad for n in names})
+        # 名前を変えたファイルは、見出しの前の名前には引用符が付かず、今の名前にだけ付く
+        sh(r.dir, "git", "mv", "app/plain.py", 'app/re"named.py')
+        r.write({'app/re"named.py': long + bad})
+        code, out = r.scan("--diff", "main", "--json")
+        self.assertEqual(sorted((f["path"], f["id"]) for f in json.loads(out)["findings"]),
+                         sorted((n, "S01") for n in names + ['app/re"named.py']))
+
+    def test_git_settings_that_change_the_name_prefix_do_not_hide_the_diff(self):
+        # diff.noprefix や diff.mnemonicPrefix を設定した手元では、差分の見出しの名前の前の字（a/ と b/）が変わる。
+        # そのまま読むと、名前を読めずに、足した行が検査から黙って抜ける
+        r = Repo({"app/a.py": "x = 1\n"})
+        r.write({"app/a.py": "x = 1\n\n\ndef more():\n    try:\n        go()\n    except Exception:\n        pass\n\n\nmore()\n"})
+        self.assertEqual(r.diff_ids(), [("S01", "重大")])
+        for conf in ("diff.noprefix", "diff.mnemonicPrefix"):
+            with self.subTest(conf=conf):
+                sh(r.dir, "git", "config", conf, "true")
+                try:
+                    got = r.diff_ids()
+                finally:
+                    sh(r.dir, "git", "config", "--unset", conf)
+                self.assertEqual(got, [("S01", "重大")])
+
     def test_lines_that_only_moved_are_not_new(self):
         r = Repo({"app/a.py": "def one():\n    try:\n        go()\n    except Exception:\n        pass\n\n\none()\n"})
         r.write({"app/a.py": "def one():\n    if ready():\n        try:\n            go()\n        except Exception:\n            pass\n\n\none()\n"})

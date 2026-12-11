@@ -2,6 +2,8 @@
 """bugs.py（バグの帳簿の読み書き）を、一時ディレクトリの帳簿で確かめる。
 
 帳簿が違うことを言うと、フックが「直していない致命的は無い」と通してしまう。足す・書き換える・数える、の 3 つを実際のファイルで見る。
+Issue の欄は、Issue を作るツール（auto-dev の issues.py）とフックが「Issue に残っているか」を決める元なので、読み方（欄が先、知った所があと）を見る。
+--add が Issue を作る所は、偽の gh が要るので、auto-dev の test_issues.py で見る。
 """
 
 import json
@@ -17,8 +19,16 @@ sys.path.insert(0, str(HERE))
 import bugs  # noqa: E402
 
 
+# --add は Issue も作る。このテストは origin の無い一時ディレクトリで動かすので、作る所までは行かない。
+# 一時ディレクトリが、origin のあるリポジトリの中に置かれた場合に備えて、PATH の先頭に、必ず失敗する偽の gh を置く（本物の GitHub に作らない）
+_BIN = tempfile.TemporaryDirectory()
+(Path(_BIN.name) / "gh").write_text("#!/bin/sh\necho 'gh: テストでは使わない (HTTP 403)' >&2\nexit 1\n", encoding="utf-8")
+(Path(_BIN.name) / "gh").chmod(0o755)
+
+
 def run(root, *args):
-    r = subprocess.run([sys.executable, str(HERE / "bugs.py"), "--root", str(root), *args], capture_output=True, text=True, timeout=60)
+    env = dict(os.environ, PATH=f"{_BIN.name}{os.pathsep}{os.environ.get('PATH', '')}")
+    r = subprocess.run([sys.executable, str(HERE / "bugs.py"), "--root", str(root), *args], capture_output=True, text=True, timeout=60, env=env)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -120,6 +130,40 @@ class AddAndSet(Base):
         bugs.add(self.root, "起動しない")
         self.assertIsNone(bugs.set_fields(self.root, "B-009", {"状態": "修正中"}))
         self.assertIsNone(bugs.set_fields(self.root / "none", "B-001", {"状態": "修正中"}))
+
+
+class IssueField(Base):
+    def test_issue_of_reads_the_field_first_then_the_source(self):
+        for b, want in (({"Issue": "#12", "知った所": "Issue #5"}, (12, "")), ({"Issue": "", "知った所": "Issue #102 の報告"}, (102, "")),
+                        ({"Issue": "", "知った所": "Issue #103 の 2"}, (103, "2")),  # 入れ物の項目。Issue はあるが、項目だけは閉じられない
+                        # 項目の番号は、英字で始まることがある。Issue そのものと読むと、直したときの Fixes #103 が入れ物ごと閉じる
+                        ({"Issue": "", "知った所": "Issue #103 の B2"}, (103, "B2")), ({"Issue": "", "知った所": "Issue #103 の S-outside"}, (103, "S-outside")),
+                        ({"Issue": "", "知った所": "ユーザーの発言"}, (0, "")), ({}, (0, ""))):
+            self.assertEqual(bugs.issue_of(b), want, b)
+
+    def test_add_writes_the_field_and_fills_it_when_the_bug_came_from_an_issue(self):
+        bugs.add(self.root, "並びが逆", source="ユーザーの発言")
+        bugs.add(self.root, "取り込みが止まる", source="Issue #105")
+        bugs.add(self.root, "止めた直後にもう一度止める", source="Issue #103 の 2")
+        self.assertEqual([b["Issue"] for b in bugs.load(self.root)], ["", "#105", ""])
+        self.assertEqual(self.text().count("\n- Issue:"), 4)  # 3 節と、ひな形の見本の 1 つ。手で足す人にも、欄があると分かる
+
+    def test_set_writes_the_issue_number_and_the_evidence(self):
+        code, out = run(self.root, "--add", "並びが逆")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(run(self.root, "--set", "B-001", "--issue", "#12", "--state", "確認待ち", "--evidence", "pytest -q は 3 passed")[0], 0)
+        b = bugs.load(self.root)[0]
+        self.assertEqual((b["Issue"], b["根拠"], b["状態"]), ("#12", "pytest -q は 3 passed", "確認待ち"))
+        code, out = run(self.root, "--set", "B-001", "--issue", "十二")
+        self.assertEqual(code, 2)
+        self.assertEqual(bugs.load(self.root)[0]["Issue"], "#12")
+
+    def test_add_in_a_place_without_origin_says_no_issue_was_made(self):
+        # origin の無い場所には、Issue を作る先が無い。帳簿には足し、作っていないことを 1 行で言う（作ったように見せない）
+        code, out = run(self.root, "--add", "並びが逆")
+        self.assertEqual(code, 0, out)
+        self.assertIn("B-001 を足しました", out)
+        self.assertIn("Issue は作っていない（origin が無いリポジトリ）", out)
 
 
 class OpenFatal(Base):

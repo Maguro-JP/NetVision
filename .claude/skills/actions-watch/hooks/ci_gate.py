@@ -81,12 +81,13 @@ def main() -> int:
         line = m.group(0)
         if NO_ACTIONS.search(line):
             continue
-        nums = re.findall(r"#(\d+)", line)
+        # ❓ に Owner/Repo#N の形でリポジトリを書いていれば、そのリポジトリの通知で見る。番号だけの ❓ は、リポジトリが分からないので番号で見る
+        nums = re.findall(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#(\d+)", line)
         if not nums:
             reasons.append("マージの ❓ に PR の番号が無い。PR を作る確認とマージの確認を分け、マージの ❓ は Actions の結果（通った・落ちた）と PR の番号を添えて出す（actions-watch）")
             break
-        for n in nums:
-            last = ci_state.latest(st, int(n))
+        for repo, n in nums:
+            last = ci_state.latest(st, int(n), repo)
             if not last or last["status"] != "通った" or last.get("stale"):
                 why = "通知がまだ無い" if not last else ("通知のあとに push している" if last.get("stale") else f"最後の通知が「{last['status']}」")
                 reasons.append(f"PR #{n} の Actions が終わっていないのにマージの ❓ を出している（{why}）。完了の通知を待ち、結果を添えて ❓ を出す。Actions の無いリポジトリなら ❓ に「Actions は無い」と書く（actions-watch）")

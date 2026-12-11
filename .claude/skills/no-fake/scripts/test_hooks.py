@@ -280,6 +280,84 @@ class NotRun(Case):
         self.assertEqual(self.gate(lines)[0], 0)
 
 
+class AgentReport(Case):
+    """エージェントの終わり（SubagentStop と、SubagentHandback の PreToolUse）。エージェントの記録は、どの行も isSidechain が真で、
+    編集の結果の行に、書く前の中身（toolUseResult.originalFile）が無い。"""
+
+    def send(self, rows, report, event="PreToolUse", task="load を作る担当です。", **extra):
+        d = Path(tempfile.mkdtemp())
+        main = d / "sess.jsonl"
+        main.write_text(json.dumps(user("親の発言"), ensure_ascii=False) + "\n", encoding="utf-8")
+        path = d / "sess" / "subagents" / "agent-abc123.jsonl"
+        path.parent.mkdir(parents=True)
+        first = {"type": "user", "message": {"role": "user", "content": task}}
+        path.write_text("\n".join(json.dumps(dict(x, isSidechain=True), ensure_ascii=False) for x in [first, *rows]) + "\n", encoding="utf-8")
+        payload = {"session_id": "s1", "transcript_path": str(main), "agent_id": "abc123", "agent_type": "general-purpose", "hook_event_name": event, "cwd": str(self.root)}
+        if event == "PreToolUse":
+            payload.update(tool_name="SubagentHandback", tool_input={"message": report})
+        else:
+            payload.update(stop_hook_active=False, agent_transcript_path=str(path), last_assistant_message=report)
+        payload.update(extra)
+        e = dict(os.environ, NO_FAKE_STATE=self.state)
+        e.pop("NO_FAKE_OFF", None)
+        r = subprocess.run([sys.executable, "-I", str(HOOKS / "fake_gate.py")], input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True, timeout=60, env=e)
+        return r.returncode, r.stderr
+
+    def test_sham_left_by_an_agent_is_sent_back_once(self):
+        rows = self.write("app/a.py", None, SWALLOW, original=False) + bash("python3 app/a.py", "b1")
+        for event in ("PreToolUse", "SubagentStop"):
+            with self.subTest(event=event):
+                code, out = self.send(rows, "load を作りました（app/a.py）。", event=event)
+                self.assertEqual(code, 2)
+                self.assertIn("見せかけの形が残っている（app/a.py", out)
+                self.assertIn("報告を出し直す", out)
+                self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertEqual(self.send(rows, "load を作りました。\n🟡 見せかけ: 読めないファイルは None を返す（呼ぶ側が見る）")[0], 0)
+        denied = rows + [call("SubagentHandback", {"message": "x"}, "h1"), result("h1", "PreToolUse:SubagentHandback hook error", is_error=True)]
+        self.assertEqual(self.send(denied, "load を作りました（app/a.py）。"), (0, ""))  # 差し戻したあとの出し直しは通す
+        self.assertEqual(self.send(rows, "load を作りました（app/a.py）。", event="SubagentStop", stop_hook_active=True), (0, ""))
+
+    def test_code_an_agent_never_ran(self):
+        rows = self.write("app/a.py", None, CLEAN, original=False)
+        code, out = self.send(rows, "load を作りました（app/a.py）。")
+        self.assertEqual(code, 2)
+        self.assertIn("1 回も動かしていない", out)
+        self.assertEqual(self.send(rows + bash("python3 -m pytest -q", "b1"), "load を作りました（app/a.py）。"), (0, ""))
+        self.assertEqual(self.send(rows, "load を作りました（app/a.py）。動かしていない（依存が入っていない）。"), (0, ""))
+
+    def test_removal_asked_in_a_long_task_is_fine(self):
+        # 親の渡す仕事は長い文になる。頼まれた削除を、長さで切って差し戻さない
+        old = "def load(p):\n    return open(p).read()\n\n\ndef save(p, s):\n    open(p, 'w').write(s)\n"
+        self.put("app/a.py", old)
+        self.commit()
+        rows = self.edit("app/a.py", old, CLEAN, "\n\ndef save(p, s):\n    open(p, 'w').write(s)\n", "", original=False) + bash("python3 -m pytest -q", "b1")
+        long_task = "app/a.py の save を消す担当です。" + "決まり: 書いたら差分を読み、動かして確かめる。" * 40
+        self.assertEqual(self.send(rows, "save を外しました（app/a.py）。", task=long_task), (0, ""))
+        self.assertEqual(self.send(rows, "load を速くしました（app/a.py）。", task="load を速くする担当です。")[0], 2)
+
+    def test_test_added_inside_a_class_is_not_a_removed_test(self):
+        # 置き換えの前の文が、クラスの中のテストの行の途中まで（「    def test_add(self」）のとき。行も名前も今のファイルに残っているので、消した物に数えない
+        before = "import unittest\n\n\nclass TestCalc(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n"
+        after = before.replace("    def test_add(self):", "    def test_sub(self):\n        self.assertEqual(sub(3, 1), 2)\n\n    def test_add(self):")
+        self.put("tests/test_calc.py", before)
+        self.commit()
+        for cut in ("    def test_add(self", "    def test_a"):  # 行の途中と、名前の途中
+            with self.subTest(cut=cut):
+                rows = self.edit("tests/test_calc.py", before, after, cut, "    def test_sub(self):\n        self.assertEqual(sub(3, 1), 2)\n\n" + cut, original=False)
+                self.assertEqual(self.send(rows + bash("python3 -m pytest -q", "b1"), "test_sub を足しました（tests/test_calc.py）。"), (0, ""))
+        # 名前が今のファイルから消えていれば、書く前の中身が無くても数える
+        gone = before.replace("    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n", "    def test_other(self):\n        self.assertEqual(add(0, 0), 0)\n")
+        rows = self.edit("tests/test_calc.py", before, gone, "    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n", "    def test_other(self):\n        self.assertEqual(add(0, 0), 0)\n", original=False)
+        code, out = self.send(rows + bash("python3 -m pytest -q", "b1"), "テストを直しました（tests/test_calc.py）。")
+        self.assertEqual(code, 2)
+        self.assertIn("テストか検査を弱めた", out)
+
+    def test_the_parents_record_is_not_read_as_the_agents(self):
+        rows = self.write("app/a.py", None, SWALLOW, original=False)
+        self.assertEqual(self.send(rows, "作りました。", agent_id="none"), (0, ""))  # エージェントの記録が無い
+        self.assertEqual(self.send(rows, "作りました。", tool_name="Bash"), (0, ""))  # ほかのツールの PreToolUse
+
+
 class Turns(Case):
     def test_notices_and_feedback_do_not_split_the_turn(self):
         notice = user("<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>", kind="task-notification")

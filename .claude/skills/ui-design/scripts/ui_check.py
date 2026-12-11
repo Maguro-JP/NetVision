@@ -8,7 +8,7 @@
 
 使い方:
   ui_check.py --files <path>...   ファイルを見る。見つかれば終了コード 1
-  ui_check.py --diff <base>       base からの差分で足した行だけを見る。注意として出し、終了コード 0（precheck が呼ぶ）
+  ui_check.py --diff <base>       base からの差分で足した行だけを見る（追跡していない新しいファイルは全部の行）。注意として出し、終了コード 0（precheck が呼ぶ）
 見るもの: .html .htm .jsx .tsx .vue .svelte .js .ts .css .scss と、tkinter・customtkinter・PySide・PyQt・pywebview・wx・kivy・flet を読み込む .py。
 見ないもの: tests、node_modules、dist、build、docs、design、.claude、.github、*.min.*、*.dc.html
 """
@@ -109,8 +109,13 @@ def check_text(path: str, text: str):
     return notes
 
 
+# 差分の形は git の設定で変わる。色の記号と外の diff を、設定に関わらず同じ形にそろえる。
+# そろえないと、color.ui=always の手元でだけ @@ の行を読めず、足した行が 0 件になって注意が黙って消える
+DIFF_FORMAT = ["--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]
+
+
 def added_lines(base: str, path: str):
-    r = subprocess.run(["git", "diff", "-U0", base, "--", path], capture_output=True, text=True)
+    r = subprocess.run(["git", "diff", *DIFF_FORMAT, base, "--", path], capture_output=True, text=True)
     lines, cur = set(), None
     for l in r.stdout.splitlines():
         m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", l)
@@ -121,10 +126,22 @@ def added_lines(base: str, path: str):
     return lines
 
 
+def untracked(base: str):
+    """まだ git add していない新しいファイル。次の git add でコミットに入るので、足して見る（.gitignore で外した物は入らないので除く）。
+
+    範囲に「..」が無いときは、作業ツリーとの比較。コミットの範囲（base..head）を聞かれたときは、その範囲に無い手元のファイルを混ぜない
+    （secret-leak-check の scan.py、content-audit の audit.py と同じ決まり）。
+    """
+    if ".." in base:
+        return []
+    s = subprocess.run(["git", "ls-files", "-z", "--others", "--exclude-standard"], capture_output=True, text=True, errors="replace")
+    return [p for p in s.stdout.split("\0") if p]
+
+
 def changed_files(base: str):
-    r = subprocess.run(["git", "diff", "--name-only", base], capture_output=True, text=True)
-    s = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"], capture_output=True, text=True)
-    return [p for p in (r.stdout + s.stdout).splitlines() if p.strip() and Path(p).is_file()]
+    # -z で受ける。日本語などの名前に git が引用符を付けて出し、その名前のファイルは無いので、変えた画面が検査から黙って抜けるため
+    r = subprocess.run(["git", "diff", "--name-only", "-z", base], capture_output=True, text=True, errors="replace")
+    return [p for p in r.stdout.split("\0") + untracked(base) if p.strip() and Path(p).is_file()]
 
 
 def report(found):
@@ -141,12 +158,14 @@ def main() -> int:
     a = ap.parse_args()
     found = []
     if a.diff:
+        new = set(untracked(a.diff))
         for p in changed_files(a.diff):
             try:
                 text = Path(p).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            added = added_lines(a.diff, p)
+            # git diff は追跡していないファイルを出さない。足した行が無いと読むと、新しい画面が黙って抜けるので、全部の行を足した行として見る
+            added = set(range(1, len(text.splitlines()) + 1)) if p in new else added_lines(a.diff, p)
             for no, snip, msg in check_text(p, text):
                 if no == 0 and added or no in added:
                     found.append((p, no, snip, msg))

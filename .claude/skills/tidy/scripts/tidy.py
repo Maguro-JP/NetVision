@@ -8,6 +8,7 @@
   - そのブランチの PR がマージ済み（squash でも可。main ブランチに同じコミットが無くても PR の状態で判定する）
   - main ブランチに全部含まれている（PR を作らずに取り込んだもの、空のブランチ）
 デフォルトブランチ、開いている PR のブランチ、PR が無くmain ブランチに無いコミットを持つブランチは消さない。
+引き継ぎと会話の専用のブランチ（claude/handoff-talk）も消さない。
 
 削除は API（DELETE git/refs）で行う。この環境の `git push --delete` はプロキシで切られることがある。
 """
@@ -21,6 +22,10 @@ def gh(*args, check=True):
     return r.stdout
 
 
+# 消さないブランチ。引き継ぎと会話の専用のブランチ（handoff-talk）は、PR も無く main ともつながらないまま、ずっと使う
+KEEP_ALWAYS = {"claude/handoff-talk": "引き継ぎと会話の専用のブランチ（handoff-talk）"}
+
+
 def judge(branches, default, open_heads, contained, closed_prs):
     """消すブランチと残すブランチを決める。API は呼ばない（closed_prs はブランチ名から閉じた PR の一覧を返す関数）。
 
@@ -30,6 +35,9 @@ def judge(branches, default, open_heads, contained, closed_prs):
     keep, drop = [], []
     for b in branches:
         if b == default:
+            continue
+        if b in KEEP_ALWAYS:
+            keep.append((b, KEEP_ALWAYS[b]))
             continue
         if b in open_heads:
             keep.append((b, "PR が開いている"))

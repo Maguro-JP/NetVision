@@ -12,6 +12,8 @@
   - 要約は isCompactSummary が真
   - 記録は遅れて書かれる。最後の返答は、Stop の入力の last_assistant_message を先に見る
   - PostToolUse は成功したツールでしか動かない。失敗は PostToolUseFailure に来る
+  - エージェント（Agent ツールの担当）の記録は、どの行も isSidechain が真。最初の行（文字列の user）が親の渡した仕事で、
+    途中で届く親の文は isMeta が真（Claude Code 2.1.345 の記録で確かめた。2026-12-12）。エージェントの終わりの入力は agent_view() で見分ける
 
 環境変数:
   COMMON_SENSE_OFF=1        5 本のフックを全部止める
@@ -132,10 +134,11 @@ def _turn(prompt: str, human: bool) -> dict:
     return {"prompt": prompt, "human": human, "calls": [], "results": {}, "texts": []}
 
 
-def parse(lines) -> list:
+def parse(lines, sidechain: bool = False) -> list:
     """記録の行を、ターン（人の発言から次の人の発言の前まで）の列にする。
     1 ターンは prompt（人の発言）、calls（ツール呼び出し）、results（呼び出しの ID ごとの結果）、
-    texts（(その文より前の呼び出しの数, 返答の文) の列）。"""
+    texts（(その文より前の呼び出しの数, 返答の文) の列）。
+    sidechain が真のときは、エージェントの記録として読む（どの行も isSidechain が真なので、飛ばさない）。"""
     turns = [_turn("", False)]
     for line in lines:
         if '"user"' not in line and '"assistant"' not in line:
@@ -144,7 +147,7 @@ def parse(lines) -> list:
             e = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(e, dict) or e.get("isSidechain"):
+        if not isinstance(e, dict) or (e.get("isSidechain") and not sidechain):
             continue  # subagent の中のやり取りは、親のターンに数えない
         c = (e.get("message") or {}).get("content", [])
         cur = turns[-1]
@@ -166,16 +169,33 @@ def parse(lines) -> list:
     return [t for t in turns if t["human"] or t["calls"] or t["texts"] or t["results"]]
 
 
-def last_turns(path: str, n: int = 1) -> list:
+def last_turns(path: str, n: int = 1, sidechain: bool = False) -> list:
     """最後の n ターンを古い順に返す。後ろの 1MB から読み、人の発言が n 個そろわなければ 8MB、全部と広げる。
     長い会話の記録は数十 MB になるので、毎回全部は読まない。全部読んでも足りなければ、あるだけ返す。"""
     turns = []
     for tail in (1 << 20, 8 << 20, None):
         lines, cut = _lines(path, tail)
-        turns = parse(lines)
+        turns = parse(lines, sidechain)
         if not cut or sum(1 for t in turns if t["human"]) >= n:
             break
     return turns[-n:]
+
+
+def agent_view(d: dict):
+    """エージェントの終わりの入力（SubagentStop と、SubagentHandback の PreToolUse）なら (エージェントの記録のパス, 報告の文)。
+    エージェントの終わりでも見ずに通す入力は ("", "")。Stop などの入力は None。
+
+    見分けと、差し戻しを 1 回にする決まりは、verify-before-done の agent_report.py が持つ。無いリポジトリでは、見ずに通す
+    （入力の transcript_path は親の記録なので、エージェントの物として読むと、親のターンで報告を差し戻してしまう）。
+    """
+    if d.get("hook_event_name") not in ("SubagentStop", "PreToolUse"):
+        return None
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "verify-before-done" / "hooks"))
+    try:
+        import agent_report
+    except ImportError:
+        return ("", "")
+    return agent_report.view(d)
 
 
 def call_text(call: dict) -> str:

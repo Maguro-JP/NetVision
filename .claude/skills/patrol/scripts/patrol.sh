@@ -20,7 +20,8 @@ for r in "$@"; do
   last_t=$(printf '%s' "$last" | cut -f1); last_m=$(printf '%s' "$last" | cut -f2 | cut -c1-50)
   prs=$(gh api "repos/$r/pulls?state=open&per_page=50" --jq '[.[]|"#\(.number) \(.head.ref)"]|join(", ")' 2>/dev/null)
   run=$(gh api "repos/$r/actions/runs?per_page=1" --jq '.workflow_runs[0] // empty | "\(.name) \(.conclusion // .status) \(.created_at)"' 2>/dev/null)
-  br=$(gh api "repos/$r/branches?per_page=100" --jq 'length' 2>/dev/null)
+  # 引き継ぎと会話の専用のブランチ（handoff-talk）は、ずっと使う置き場なので、溜まったブランチに数えない
+  br=$(gh api "repos/$r/branches?per_page=100" --jq '[.[]|select(.name != "claude/handoff-talk")]|length' 2>/dev/null)
   pend=$(python3 "$pending" list --count "$r" 2>/dev/null || echo "?")
   echo "== $r（$def）"
   echo "  最後のコミット: $(ago "$last_t")  $last_m"

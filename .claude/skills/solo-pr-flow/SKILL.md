@@ -24,6 +24,7 @@ PR を作る前と、マージする前と、main に直接 push する前に、
    proofread・content-audit・secret-leak-check の差分（base との分かれ目から）を 1 本で通し、結果を `~/.claude/state/pr-gate/<repo>.json` に残す。
    落ちたら聞かずに直して、もう一度動かす。手で選んで動かすと抜ける
 2. 今の HEAD で precheck が通っていれば、聞かずに PR を作る。main に直接コミットするリポジトリは、通ったら push する。
+   バグを直した PR の本文には、`python3 .claude/skills/auto-dev/scripts/issues.py fixes` が出す行（`Fixes #N`）を入れる。マージで、そのバグの Issue が閉じる（bug-first）
    PR を作ったら購読し、Actions があれば通った通知を見てから、聞かずにマージする（actions-watch）。Actions が落ちたら聞かずに直す
 3. 返事のあとではなく、検査の結果で進む。HEAD が変わったら 1 をやり直す
 4. 結果は横に 1 行書く。通ったら ✅、落ちたら ❌。基準に落ちた物を黙って出さない
