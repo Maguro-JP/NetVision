@@ -28,6 +28,20 @@ def text_of(c) -> str:
     return "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
 
 
+NOT_HUMAN = re.compile(r"^\s*(?:Stop hook feedback|\[SYSTEM NOTIFICATION|<task-notification>|\[escaped: system-reminder>|<wake reason=)")
+
+
+def is_human(e: dict, c) -> bool:
+    """人の発言か。届いた報告や通知をターンの区切りにしない。done_check.py の見分けと同じにしている。"""
+    if e.get("isMeta") or e.get("isCompactSummary"):
+        return False
+    origin = e.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    if isinstance(kind, str) and kind:
+        return kind == "human"
+    return not NOT_HUMAN.search(text_of(c))
+
+
 def this_turn_texts(path: str):
     """最後の人の発言から後の、自分の文。ツールの結果は人の発言に数えない。"""
     texts = []
@@ -38,7 +52,7 @@ def this_turn_texts(path: str):
             continue
         c = e.get("message", {}).get("content", [])
         if e.get("type") == "user":
-            if isinstance(c, str) or not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
+            if (isinstance(c, str) or not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c)) and is_human(e, c):
                 texts = []
             continue
         if e.get("type") == "assistant":

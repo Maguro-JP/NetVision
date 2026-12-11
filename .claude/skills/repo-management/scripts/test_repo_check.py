@@ -106,6 +106,20 @@ class Check(unittest.TestCase):
         self.assertTrue((self.root / "out.md").is_file())
         self.assertIn("リポジトリ管理: OK", data["summary"])
 
+    def test_tidy_stage_sees_files_with_japanese_names(self):
+        # git は、日本語などの名前に引用符を付けて出す。そのまま読むと、名前の終わりが合わずに、余計なファイルと .py が黙って抜ける
+        try:  # UTF-8 でない名前が 1 つあっても、一覧の全部を失わずに、ほかのファイルを見る
+            with open(os.path.join(os.fsencode(str(self.root)), b"bad\xff.txt"), "wb") as f:
+                f.write(b"x\n")
+        except (OSError, ValueError):
+            pass  # この環境では、その名前のファイルを作れない
+        make_repo(self.root, {"記録.log": "x\n", "道具.py": "print(1)\n"})
+        code, data = run_check(self.root, self.empty, self.state)
+        self.assertEqual(code, 0, data)
+        why = self.rows(data)["整理整頓"]["根拠"]
+        self.assertIn("余計なファイル 1、", why)
+        self.assertIn("__pycache__/", why)
+
     def test_good_repo(self):
         if not (CIEL / ".claude" / "skills" / "secret-leak-check").is_dir():
             self.skipTest("Ciel のスキルが手元に無い")
@@ -137,6 +151,20 @@ class Check(unittest.TestCase):
         code, data = run_check(self.root, CIEL, self.state)
         self.assertEqual(code, 1)
         self.assertEqual(self.rows(data)["鍵"]["状態"], "NG")
+
+
+class CielDefault(unittest.TestCase):
+    def test_default_is_the_clone_holding_the_script(self):
+        # 別の場所に置いた clone で CIEL_ROOT が無いとき、決め打ちの場所ではなく自分の clone を Ciel とみなす
+        d = Path(tempfile.mkdtemp())
+        dest = d / ".claude" / "skills" / "repo-management" / "scripts"
+        dest.mkdir(parents=True)
+        (dest / "repo_check.py").write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k != "CIEL_ROOT"}
+        r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import repo_check; print(repo_check.CIEL)", str(dest)],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(Path(r.stdout.strip()).resolve(), d.resolve())
 
 
 if __name__ == "__main__":

@@ -112,6 +112,9 @@ python3 .claude/skills/no-fake/scripts/fake_scan.py --stats --days 7      # こ�
 - `NO_FAKE_OFF=1` で 2 本とも止まる（ユーザーが自分の手で入れる）
 - 差し戻しの文は 1 行。差し戻されたら、足りない 1 行だけを足す。`stop_hook_active` が真なら通す
 - 人の発言・通知・差し戻しの見分けは、common-sense の `_cs.py` を使う。common-sense が無いリポジトリでは、`fake_gate.py` は黙って通す
+- `fake_gate.py` は、エージェントの終わり（`SubagentStop` と、`SubagentHandback` の `PreToolUse`）にも登録できる。そのエージェントの記録の全部の編集を、
+  エージェントの報告の文と突き合わせる。差し戻しは 1 回だけ。エージェントの記録には、書く前の中身が無いので、置き換えの前の文に残る名前が
+  今のファイルにあれば、消した物に数えない（見分けは verify-before-done の `agent_report.py`）
 - ユーザーが置き場や削除を頼んだターン（一言に「骨組み」「スタブ」「あとで実装」「消して」「削除」がある）は、その形では差し戻さない
 - `fake_nudge.py` は、code-check の `code_nudge.py` が出す物（構文、脆弱性の型、情報の扱い）を出さない。テストのファイルの中の文字列の見本と、
   このスキルの表には当てない

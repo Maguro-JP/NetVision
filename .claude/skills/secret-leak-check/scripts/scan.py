@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """機密情報の混入をスキャンする。
 
-  scan.py --tree              作業ツリー全体
-  scan.py --diff              未コミットの変更（staged + unstaged）
+  scan.py --tree              作業ツリー全体（追跡していないファイルも。.gitignore で外した物は除く）
+  scan.py --diff              未コミットの変更（staged + unstaged + 追跡していないファイル）
   scan.py --diff <base>..<head>  指定範囲の差分
   scan.py --history           全コミットの履歴（公開前・公開後の確認用）
 
 検出があれば終了コード 1。誤検知は行末に `secret-leak-check: ignore` を書くか、
 .secretignore に glob を並べて抑止する。
 """
-import argparse, math, re, subprocess, sys, os
+import argparse, locale, math, re, subprocess, sys, os
 from pathlib import Path
 
 # ---- ルール ---------------------------------------------------------------
@@ -145,9 +145,100 @@ def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, errors="replace").stdout
 
 
-def iter_tree(globs):
-    files = run(["git", "ls-files"]).splitlines() or [
-        str(p) for p in Path(".").rglob("*") if p.is_file()]
+def ls_files(*args):
+    """git ls-files の一覧。-z で受けるのは、日本語などの名前に git が引用符を付けて出し、その名前では開けなくなるため。"""
+    return [f for f in run(["git", "ls-files", "-z", *args]).split("\0") if f]
+
+
+def untracked():
+    """まだ git add していないファイル。次の git add でコミットに入るので、追跡している物と同じに見る。
+
+    .gitignore で外した物はコミットに入らないので除く。
+    """
+    return ls_files("--others", "--exclude-standard")
+
+
+C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
+
+
+def added_path(line):
+    """差分の「+++ b/名前」の行から、ファイルの名前を返す。その行でなければ None。
+
+    git は、日本語・引用符・バックスラッシュ・改行のある名前を "b/\\350\\250\\255.txt" の形（C の書き方、
+    バイトは 8 進）で出し、空白のある名前の後ろにはタブを付ける。そのまま読むと、名前の行を見落として
+    直前のファイルの名前で報告することになるので、元の名前に戻す。
+    """
+    if line.endswith("\t"):
+        line = line[:-1]
+    if line.startswith("+++ b/"):
+        return line[6:]
+    if line.startswith('+++ "b/') and line.endswith('"'):
+        raw = re.sub(rb"\\([0-7]{3}|.)",
+                     lambda m: bytes([int(m.group(1), 8)]) if len(m.group(1)) == 3
+                     else C_ESCAPES.get(m.group(1), m.group(1)),
+                     line[7:-1].encode("utf-8", "replace"))
+        return raw.decode("utf-8", "replace")
+    return None
+
+
+# 差分の形は git の設定で変わる。色の記号、外の diff、名前の前の字（diff.noprefix、diff.mnemonicPrefix）を、
+# 設定に関わらず同じ形にそろえる。そろえないと、設定のある人の手元でだけ、足した行や名前の行を読めなくなる
+DIFF_FORMAT = ["--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]
+
+
+def iter_added(globs, rev, command, *args):
+    """git diff か git show の差分から、足した行を (名前, 行の番号, 中身) で返す。検査から外すファイルの行は返さない。
+
+    名前の行（+++ b/名前）は、ファイルごとの見出し（diff --git）から最初の @@ までにだけ出る。@@ のあとの
+    「+」で始まる行は、「+++」で始まっていても足した行の中身。場所で見分けないと、「++」で始まる中身を名前の行
+    として飛ばし、中身に書かれた名前で、続く行を別のファイルの物として読んでしまう。
+    行は改行（LF）だけで分ける。中身にある CR などで分けると、行の途中から後ろを見出しに見せられる。
+    """
+    out = subprocess.run(["git", command, *DIFF_FORMAT, *args], capture_output=True).stdout
+    path, ln, in_hunk, binary = "?", 0, False, False
+    for line in out.decode(locale.getpreferredencoding(False), "replace").split("\n"):
+        if line.startswith("diff --"):
+            in_hunk = False
+        elif line.startswith("@@"):
+            m = re.search(r"\+(\d+)", line)
+            ln, in_hunk = (int(m.group(1)) if m else 0), True
+        elif not in_hunk:
+            p = added_path(line)
+            path = path if p is None else p
+            binary = binary or line.startswith("Binary files ")
+        elif line.startswith("+"):
+            if not ignored(path, globs):
+                yield path, ln, line[1:]
+            ln += 1
+    if binary:
+        yield from iter_binary(globs, rev, command, *args)
+
+
+def iter_binary(globs, rev, command, *args):
+    """差分が中身を出さなかったファイルを、その版の中身で、--tree と同じ読み方で返す。
+
+    git は、NUL を含むファイルと、.gitattributes で binary にしたファイルの差分を「Binary files … differ」の
+    1 行にする。差分の行だけを読むと、その中の鍵が --diff と --history で見つからない。足された行だけは
+    取り出せないので、足された・変わったファイルの全部の行を見る。消したファイルは見ない。
+    rev が None なら作業ツリーのファイル、あれば「rev:名前」の版を読む。
+    """
+    names = run(["git", command, "--numstat", "-z", "--no-renames", "--diff-filter=d", *args]).split("\0")
+    top = run(["git", "rev-parse", "--show-cdup"]).strip() if rev is None else ""
+    for path in (n[4:] for n in names if n.startswith("-\t-\t")):
+        if ignored(path, globs):
+            continue
+        if rev is not None:
+            data = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], capture_output=True).stdout
+        else:
+            try:
+                data = Path(top, path).read_bytes()
+            except OSError:
+                continue
+        for i, line in enumerate(data.decode(locale.getpreferredencoding(False), "replace").splitlines(), 1):
+            yield path, i, line
+
+
+def iter_files(files, globs):
     for f in files:
         if ignored(f, globs):
             continue
@@ -158,29 +249,30 @@ def iter_tree(globs):
             continue
 
 
+def iter_tree(globs):
+    files = ls_files()
+    if files:
+        files += untracked()
+    else:
+        files = [str(p) for p in Path(".").rglob("*") if p.is_file()]
+    yield from iter_files(files, globs)
+
+
 def iter_diff(globs, rng=None):
-    cmd = ["git", "diff", "--unified=0"] + ([rng] if rng else ["HEAD"])
-    path, ln = "?", 0
-    for line in run(cmd).splitlines():
-        if line.startswith("+++ b/"):
-            path = line[6:]
-        elif line.startswith("@@"):
-            m = re.search(r"\+(\d+)", line)
-            ln = int(m.group(1)) if m else 0
-        elif line.startswith("+") and not line.startswith("+++"):
-            if not ignored(path, globs):
-                yield path, ln, line[1:]
-            ln += 1
+    # 範囲が「..」を含まないときは、作業ツリーとの比較。git diff は追跡していないファイルを出さないので、足して見る。
+    # コミットの範囲（base..head）を聞かれたときは、その範囲に無い手元のファイルを混ぜない
+    if not rng or ".." not in rng:
+        yield from iter_files(untracked(), globs)
+        head = None
+    else:
+        head = rng.split("..")[-1].lstrip(".") or "HEAD"
+    yield from iter_added(globs, head, "diff", rng or "HEAD")
 
 
 def iter_history(globs):
     for sha in run(["git", "rev-list", "--all"]).split():
-        for line in run(["git", "show", "--unified=0", "--format=", sha]).splitlines():
-            if line.startswith("+++ b/"):
-                path = line[6:]
-            elif line.startswith("+") and not line.startswith("+++"):
-                if not ignored(locals().get("path", "?"), globs):
-                    yield f"{sha[:8]}:{locals().get('path','?')}", 0, line[1:]
+        for path, _, line in iter_added(globs, sha, "show", "--format=", sha):
+            yield f"{sha[:8]}:{path}", 0, line
 
 
 def main():

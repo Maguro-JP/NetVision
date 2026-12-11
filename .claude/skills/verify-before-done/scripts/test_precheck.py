@@ -7,6 +7,9 @@ MovedBase: 差分の検査が、base との分かれ目から後だけを見る�
 
 CiLint: リポジトリの CI が流している lint を、precheck も同じ引数で流すこと（B-026）。
 CI の lint を流さないと、手元の precheck は通るのに、PR の CI が落ちる。
+
+FixesNote: バグの帳簿で状態が進んだ節に Issue の番号があるのに、コミットメッセージに Fixes #N が無いとき、注意の 1 行が出ること。
+出ないと、直したのに Issue が open のまま残る。PR の本文に書く道もあるので、落とさない。
 """
 
 import json
@@ -108,6 +111,47 @@ class MovedBase(unittest.TestCase):
             self.assertEqual(precheck.fork_point("no-such-ref"), "no-such-ref")  # 分かれ目が取れなければ base のまま
         finally:
             os.chdir(cwd)
+
+
+class FixesNote(unittest.TestCase):
+    LEDGER = "# バグの帳簿\n\n## B-001 並べ替えが逆になる\n- 重さ: 重い\n- 状態: {state}\n- 知った所: ユーザーの発言\n- Issue: #12\n- 症状: 逆に並ぶ\n"
+    write, git, commit, tearDown = MovedBase.write, MovedBase.git, MovedBase.commit, MovedBase.tearDown
+
+    def precheck(self):
+        # fixes は、Issue の状態を API で読む。テストでは読ませない（origin が例の場所なので、読んでも答えは無い）
+        env = dict(os.environ, PR_GATE_STATE=str(self.state), ISSUES_OFFLINE="1")
+        r = subprocess.run([sys.executable, "-I", str(PRECHECK), "--base", "main"], cwd=str(self.repo), capture_output=True, text=True, env=env, timeout=300)
+        stamp = json.loads((self.state / "moved.json").read_text(encoding="utf-8"))
+        return r, {s["name"]: s for s in stamp["steps"]}, stamp
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name) / "repo"
+        self.state = Path(self.tmp.name) / "state"
+        self.repo.mkdir()
+        for rel in ("auto-dev/scripts/issues.py", "bug-first/scripts/bugs.py"):
+            if not (SKILLS / rel).exists():
+                self.skipTest(f"{rel} が入っていない")
+            dst = self.repo / ".claude/skills" / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(SKILLS / rel, dst)
+        self.write("docs/reports/bugs.md", self.LEDGER.format(state="未修正"))
+        self.git("init", "-q", "-b", "main")
+        self.commit("分かれ目")
+        self.git("remote", "add", "origin", "https://example.invalid/o/Moved.git")
+        self.git("checkout", "-q", "-b", "work")
+
+    def test_a_fixed_bug_without_the_closing_line_is_a_note_not_a_stop(self):
+        self.write("docs/reports/bugs.md", self.LEDGER.format(state="確認待ち"))
+        self.commit("FIX B-001: 並びを直す")
+        r, steps, stamp = self.precheck()
+        self.assertIn("fixes", steps, r.stdout + r.stderr)
+        self.assertIn("注意 Fixes: コミットメッセージに無い 1 件（Fixes #12）", steps["fixes"]["tail"])
+        self.assertTrue(steps["fixes"]["ok"])
+        self.assertTrue(stamp["ok"], r.stdout)
+        self.git("commit", "-q", "--allow-empty", "-m", "帳簿: 閉じる行を足す\n\nFixes #12")
+        r, steps, _ = self.precheck()
+        self.assertIn("足りない物は無い", steps["fixes"]["tail"])
 
 
 class CiLint(unittest.TestCase):
@@ -262,6 +306,77 @@ jobs:
         (root / ".github/workflows/ci.yml").unlink()
         got = [(x.kind, " ".join(x.words), x.required) for x in ci_lint.collect(root)]
         self.assertEqual(got, [("ruff-check", "ruff check .", False)])
+
+
+class TestSet(unittest.TestCase):
+    """precheck が動かすテストの集まりが、CI（scripts/run-tests.py）と同じであること（B-075）。
+    食い違うと、手元の precheck は通るのに、PR の CI がテストで落ちる。"""
+    RUNNER = SKILLS.parent.parent / "scripts" / "run-tests.py"
+    # 動いたことを、置き場に名前で残すテスト
+    PASSING = ("import os, unittest\nfrom pathlib import Path\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n"
+               "        Path(os.environ[\"RUN_TESTS_MARK\"], \"{mark}\").write_text(\"ran\")\n\n\n"
+               "if __name__ == \"__main__\":\n    unittest.main()\n")
+    FAILING = ("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ng(self):\n        self.assertEqual(1, 2)\n\n\n"
+               "if __name__ == \"__main__\":\n    unittest.main()\n")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name) / "repo"
+        self.state = Path(self.tmp.name) / "state"
+        self.repo.mkdir()
+        self.write(".claude/skills/a/scripts/test_skill.py", self.PASSING.format(mark="skill"))
+        self.write("scripts/test_root.py", self.PASSING.format(mark="root"))
+        self.write("tools/deep/test_elsewhere.py", self.PASSING.format(mark="elsewhere"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, rel, text):
+        p = self.repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def with_runner(self):
+        if not self.RUNNER.exists():
+            self.skipTest("scripts/run-tests.py が入っていない（配った先のリポジトリ）")
+        self.write("scripts/run-tests.py", self.RUNNER.read_text(encoding="utf-8"))
+
+    def start(self):
+        for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", "土台"),
+                     ("remote", "add", "origin", "https://example.invalid/o/Tests.git")):
+            subprocess.run(["git", "-C", str(self.repo), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+                           capture_output=True, text=True, check=True)
+
+    def ran(self, cmd):
+        """cmd を動かし、動いたテストの名前の集まりを返す。"""
+        mark = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        env = dict(os.environ, PR_GATE_STATE=str(self.state), RUN_TESTS_MARK=str(mark))
+        r = subprocess.run(cmd, cwd=str(self.repo), capture_output=True, text=True, env=env, timeout=300)
+        return r, {p.name for p in mark.iterdir()}
+
+    def test_precheck_runs_the_same_tests_as_ci(self):
+        self.with_runner()
+        self.start()
+        r, local = self.ran([sys.executable, "-I", str(PRECHECK), "--base", "HEAD"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        _, ci = self.ran([sys.executable, "scripts/run-tests.py"])
+        self.assertEqual(local, ci)
+        self.assertEqual(local, {"skill", "root", "elsewhere"})
+
+    def test_failing_test_outside_the_skills_stops_precheck(self):
+        self.with_runner()
+        self.write("scripts/test_root.py", self.FAILING)
+        self.start()
+        r, _ = self.ran([sys.executable, "-I", str(PRECHECK), "--base", "HEAD"])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"NG\s+scripts/test_root\.py")
+
+    def test_without_the_runner_the_skill_tests_still_run(self):
+        # 配った先には scripts/run-tests.py が無い。スキルのテストは、今までどおり動かす
+        self.start()
+        r, local = self.ran([sys.executable, "-I", str(PRECHECK), "--base", "HEAD"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("skill", local)
 
 
 if __name__ == "__main__":

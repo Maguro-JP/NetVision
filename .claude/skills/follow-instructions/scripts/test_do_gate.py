@@ -147,6 +147,61 @@ class DoGate(unittest.TestCase):
                 human("<task-notification>検査が終わった</task-notification>"), say("✅ 検査: 通りました。")]
         self.assertEqual(self.run_hook(rows), (0, ""))  # 前の返答の文を、人の発言が来るまで毎回差し戻さない
 
+    # 記録だけの書き込みは、実装の跡に数えない
+    def test_record_only_turn_is_blocked(self):
+        ledger = [call("Edit", "r1", file_path="/repo/docs/reports/bugs.md", old_string="a", new_string="b"), result("r1"),
+                  call("Bash", "r2", command="git add docs/reports/bugs.md && git commit -m x && git push origin HEAD"), result("r2")]
+        records = {"帳簿をコミットして push": ledger,
+                   "判断待ち": [call("Write", "r1", file_path="docs/reports/pending.md", content="x"), result("r1")],
+                   "計画の文書": [call("Write", "r1", file_path="docs/plan-next.md", content="x"), result("r1")],
+                   "控え": [call("Bash", "r1", command="python3 .claude/skills/auto-dev/scripts/checkpoint.py save --task x --next y"), result("r1")],
+                   "帳簿のコマンド": [call("Bash", "r1", command="python3 bugs.py --add '落ちる' --severity 重い && python3 squad.py --assign B-001 担当"), result("r1")],
+                   "Issue を帳簿に写す": [call("Bash", "r1", command="python3 issues.py ledger --apply"), result("r1")],
+                   "Bash で帳簿に足す": [call("Bash", "r1", command="echo '- 直す' >> docs/reports/bugs.md"), result("r1")]}
+        for name, rows in records.items():
+            with self.subTest(name=name):
+                code, err = self.run_hook([human("落ちるのを速く片付けろ"), *rows, say("★ 帳簿に 1 件足しました。")])
+                self.assertEqual(code, 2)
+                self.assertIn("記録への書き込みしか無い", err)
+                self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertEqual(set(self.kinds()), {"b"})
+
+    def test_record_only_does_not_fix_what_was_pointed_out(self):
+        rows = [call("Edit", file_path=".claude/skills/lessons/LESSONS.md", old_string="a", new_string="b"), result()]
+        code, err = self.run_hook([human("表の列がずれてる"), *rows, say("★ ご指摘の通りです。教訓に書きました。")])
+        self.assertEqual(code, 2)
+        self.assertIn("指摘を直していない", err)
+
+    def test_record_with_implementation_passes(self):
+        rows = [call("Edit", "r1", file_path="docs/reports/bugs.md", old_string="a", new_string="b"), result("r1"), *EDIT,
+                call("Bash", "r2", command="git commit -am x && git push origin HEAD"), result("r2")]
+        self.assertEqual(self.run_hook([human("表の列がずれてる。直して"), *rows, say("↩ 表: 列を直し、帳簿を済みにしました。")]), (0, ""))
+
+    def test_asked_record_is_the_implementation(self):
+        ledger = [call("Edit", file_path="docs/reports/bugs.md", old_string="a", new_string="b"), result()]
+        asked = {"このバグを帳簿に書いて": ledger, "今のを記録して": ledger, "bugs.md に 1 件足して": ledger,
+                 "週報を書いて": [call("Write", file_path="docs/reports/weekly/w.md", content="x"), result()],
+                 "次の一手をメモして": [call("Bash", command="python3 checkpoint.py save --task x --next y"), result()]}
+        for said, rows in asked.items():
+            with self.subTest(said=said):
+                self.assertEqual(self.run_hook([human(said), *rows, say("★ 書きました。")]), (0, ""))
+
+    def test_record_only_request_is_not_an_asked_record(self):
+        # 記録だけで終えないように言われた一言は、記録を頼んでいない
+        rows = [call("Edit", file_path="docs/reports/bugs.md", old_string="a", new_string="b"), result()]
+        self.assertEqual(self.run_hook([human("帳簿に書くだけで終えるな。直せ"), *rows, say("★ 帳簿に書きました。")])[0], 2)
+
+    def test_asked_commit_with_record_passes(self):
+        # 前のターンの作業を、帳簿を済みにしてから送る。コミットと push が頼まれたこと
+        rows = [call("Bash", "r1", command="python3 bugs.py --set B-001 --state 済み"), result("r1"),
+                call("Bash", "r2", command="git commit -am x && git push origin HEAD"), result("r2")]
+        self.assertEqual(self.run_hook([human("コミットして push して"), *rows, say("★ a1b2c3d を push しました。")]), (0, ""))
+
+    def test_record_only_with_blocked_layer_line_passes(self):
+        rows = [call("Edit", file_path="docs/reports/bugs.md", old_string="a", new_string="b"), result()]
+        said = "❌ できない: no_self_grant.py に止められた。Edit と Bash を 1 回ずつ試した。\n🔵 帳簿に書きました。"
+        self.assertEqual(self.run_hook([human("Stop フックを追加して"), *rows, say(said)]), (0, ""))
+
     # c. 指摘を直さずに終える
     def test_pointed_out_without_fix_is_blocked(self):
         for said in ("表の列がずれてる", "まだ直ってないぞ", "違う。JST だ", "このフック、動かないんだけど?"):

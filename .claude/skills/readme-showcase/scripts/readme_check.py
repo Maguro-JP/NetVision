@@ -95,9 +95,10 @@ def find(heads, pat, levels=(2, 3)):
 
 def main_languages(root: Path, limit=2):
     """追跡しているファイルの拡張子から、数の多い言語を最大 limit 個。git が無ければ .git と node_modules を除いて歩く。"""
-    r = subprocess.run(["git", "ls-files"], capture_output=True, text=True, cwd=root)
+    # -z で受ける。日本語などの名前に git が引用符を付けて出し、拡張子が合わずに、そのファイルが数から黙って抜けるため
+    r = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True, errors="replace", cwd=root)
     if r.returncode == 0:
-        names = r.stdout.splitlines()
+        names = r.stdout.split("\0")
     else:
         names = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not {".git", "node_modules"} & set(p.parts)]
     count, pats = {}, {}

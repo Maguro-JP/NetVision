@@ -13,6 +13,23 @@
 ❓ が 1 ターンに 2 つ以上、訂正への返事に反論の形、指示が 2 つ以上あるのに ★ も ↩ も無い返事、も差し戻す。
 返答ごとの数は metrics.jsonl に残し、週の報告（skill-upkeep）が読む。
 
+読んだファイルの中の文は、その操作をした結果ではない。テストのソースや帳簿には「successfully merged」「12 passed」「OK」の文があり、
+読んだだけで根拠に数えると、根拠の無い完了が通る。根拠に数えるのは、操作をしたツールの結果（Bash、MCP、通知を読むツールなど）と、
+出力のファイル（ログ、裏で動かしたコマンドの出力、一時の場所のファイル）を読んだ結果だけ。Read・Grep・Glob でソースを読んだ結果、
+Edit・Write の結果、ファイルを見るだけの Bash（cat、head、tail、sed -n、grep、echo だけのコマンド）の出力は、根拠に数えない。
+見た・直したの根拠は、呼んだツールの名前なので、今までどおり。
+
+担当（Agent ツールのエージェント、子のセッション）の報告は、主張であって根拠ではない。Agent の結果の文と、届いた報告の文（origin が peer の行）は、
+ツールの出力に数えない。Agent を呼んだだけでは、見た・確認したの根拠にもしない。
+報告が届いたあとに書いた完了の語は、届いたあとの自分のツールの出力と照合する（取り込んだあとに、自分で 1 回確かめる）。
+根拠が、担当の報告か、報告が届く前の出力にしか無いときは差し戻し、「担当の報告では」と書いて伝えているときだけ通す。
+報告が届く前に書いた文は、今までどおり、このターンの全部の出力と照合する（届いた報告で、前の返答を差し戻し直さない）。
+届いた報告と、ほかのセッションからの文は、人の発言ではない（origin と isMeta で見分ける）。ターンの始まりに数えず、訂正の語も探さない。
+
+エージェントの終わり（SubagentStop と、SubagentHandback の PreToolUse。agent_report.py が見分ける）に登録すると、エージェントの報告を、
+そのエージェントの記録のツールの出力と照合する。見るのは根拠だけ（完了の語、✅、落ちた出力）で、会話の形（マーク、経過、予定、❓）は見ない。
+差し戻しは 1 回だけ、1 行。親の数（metrics.jsonl）と、前の Stop で見た所の控えには書かない。
+
 環境変数:
   DONE_CHECK_OFF=1        止める
   DONE_CHECK_STATE=dir    数と、前の Stop で見た所の控え（seen-<session_id>.json）の保持先（既定は ~/.claude/state/verify-before-done）
@@ -25,6 +42,12 @@ import re
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import agent_report
+except ImportError:  # 部品が無い配り方でも、Stop の検査は動かす
+    agent_report = None
 
 # 一般の完了の語。下の BACKED に当たらないものは、文の中の場所や URL を根拠として受ける
 CLAIM = re.compile(
@@ -93,6 +116,18 @@ PLAN = re.compile(r"(?:し|やり|進め|配り|通し|残し|作り|直し|見|
 FUTURE = re.compile(r"来たら|届いたら|出たら|通ったら|落ちたら|終わったら|終えたら|済んだら|できたら|分かったら|わかったら|揃ったら|戻ったら|来次第|次第|あとで|後で|のあと(?:で|に)?|その後|これから|次に|続けて|引き続き")
 PUSHBACK = re.compile(r"しかし|ただし|とはいえ|おすすめしません|お勧めしません|の方が良い|のほうが良い|べきではない|やめた方が|やめたほうが|反対です|賛成できません|AI の判断で|私の判断で")
 OUT_LIMIT = 400_000  # 照合するツールの出力の上限（文字）
+AGENT_TOOLS = {"Agent", "Task"}  # Task は、同じツールの前の名前
+READ_TOOLS = {"Read", "Grep", "NotebookRead"}
+NO_RESULT_TOOLS = {"Glob", "LS", "Edit", "Write", "MultiEdit", "NotebookEdit"}  # 結果が、ファイルの名前か、書いた中身の一部
+# 出力のファイル。ログ、裏で動かしたコマンドの出力、一時の場所のファイル。これを読んだ結果は、操作の結果として数える
+OUTPUT_FILE = re.compile(r"(?:^|[/\s\"'=])(?:tmp|temp|scratchpad|tasks)/|\.(?:log|out|output)(?![\w.])", re.I)
+# ファイルを見るだけのコマンドと、文を出すだけのコマンド。ほかの物と並んでいなければ、出力はファイルの中身か、自分で書いた文
+VIEWER = re.compile(r"(?:cat|head|tail|less|more|nl|strings|grep|egrep|fgrep|rg|ag|echo|printf|sed\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*n)(?=\s|$)")
+NEUTRAL = re.compile(r"(?:cd|ls|wc|sort|uniq|cut|tr|true|pwd)(?=\s|$)|:$|\w+=\S*$")
+SHELL_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+# 担当の報告を、報告として伝える形。この形があれば、根拠が担当の報告にしか無い完了の語を通す
+RELAYED = re.compile(r"(?:担当|エージェント|子のセッション)(?:から)?の報告(?:では|によると|によれば|どおり|の通り|のとおり)")
+RELAY_FIX = "報告が届いたあとに自分で確かめた出力（テストの実行、git log など）を足すか、「担当の報告では」と書いて伝える"
 SEEN_DAYS = 7  # 前の Stop で見た所の控えを残す日数（私の推測）。これより古い控えは、控えを書くときに消す
 
 
@@ -115,6 +150,50 @@ def result_text(c) -> str:
 NOT_HUMAN = re.compile(r"^\s*(?:Stop hook feedback|\[SYSTEM NOTIFICATION|<task-notification>|\[escaped: system-reminder>|<wake reason=)")
 
 
+def origin_kind(e: dict) -> str:
+    origin = e.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    return kind if isinstance(kind, str) else ""
+
+
+def is_human(e: dict, c) -> bool:
+    """人の発言か。記録に種類の欄（origin、isMeta、isCompactSummary）があれば先に見る。無い記録は、文の出だしで見分ける。
+
+    届いた担当の報告（origin.kind が peer）を人の発言に数えると、報告の中の語が訂正や指示として読まれ、報告の前の証拠も消える。
+    """
+    if e.get("isMeta") or e.get("isCompactSummary"):
+        return False
+    kind = origin_kind(e)
+    if kind:
+        return kind == "human"
+    return not NOT_HUMAN.search(text_of(c))
+
+
+def is_evidence(name, inp: dict) -> bool:
+    """ツールの結果を、完了の語の根拠に数えるか。読んだファイルの中の文は、その操作をした結果ではない。
+
+    名前の分からない呼び出しと、ここに無いツールは、数える（見ない側に倒さず、偽の差し戻しを増やさない）。
+    """
+    if name in NO_RESULT_TOOLS:
+        return False
+    if name in READ_TOOLS:
+        return bool(OUTPUT_FILE.search(" ".join(str(inp.get(k, "")) for k in ("file_path", "path", "notebook_path"))))
+    if name != "Bash":
+        return True
+    cmd = str(inp.get("command", ""))
+    # 引用の中の区切り（grep の「a\|b」）で分けないように、引用を空にしてから分ける
+    parts = [x.strip() for x in re.split(r"\|\||&&|[;|\n]", SHELL_QUOTED.sub('""', cmd)) if x.strip()]
+    if not parts or not all(VIEWER.match(x) or NEUTRAL.match(x) for x in parts) or not any(VIEWER.match(x) for x in parts):
+        return True  # 動かす物が並んでいる。出力は、その結果
+    return bool(OUTPUT_FILE.search(cmd))
+
+
+def launched(e: dict, text: str) -> bool:
+    """Agent の結果が、裏で動かし始めた知らせか。報告ではないので、担当の報告に数えない。"""
+    extra = e.get("toolUseResult")
+    return (isinstance(extra, dict) and extra.get("status") == "async_launched") or text.lstrip().startswith("Async agent launched")
+
+
 def recent(outs: list, limit: int = OUT_LIMIT) -> list:
     """後ろから合わせて limit 文字までのツールの出力。はみ出す 1 件は後ろを残して切り、呼び出しの区切りは残す。"""
     kept = []
@@ -135,26 +214,49 @@ def passed(outs: list) -> bool:
     return any(PASS_OUT.search(o) or (CI_PASS.search(o) and not CI_FAIL.search(o)) for o in outs)
 
 
-def this_turn(path: str):
-    """(自分の文, 人の発言, 呼んだツールの名前, ツールの出力の並び, 人の発言の位置)。最後の人の発言から後だけ。
+def this_turn(path: str, whole: bool = False):
+    """(自分の文, 人の発言, 呼んだツールの名前, ツールの出力の並び, 人の発言の位置, 担当の報告の並び, 最後の報告のあと)。最後の人の発言から後だけ。
 
     人の発言の位置は、transcript の中の行の番号（人の発言が無ければ -1）。同じ文の発言でも、別のターンと見分けるために返す。
+    担当の報告は、Agent の結果の文と、届いた報告の文（origin.kind が peer の行）。ツールの出力には入れない。
+    最後の報告のあとは、(報告が届く前の自分の文の数, 届いたあとに呼んだツールの名前, 届いたあとのツールの出力の並び)。報告が無ければ None。
+    whole が真のときは、人の発言で区切らずに記録の全部を見る（エージェントの記録。途中で届く親の文で、前の証拠を消さない）。
     """
-    texts, user, tools, outs, at = [], "", set(), [], -1
+    texts, user, tools, outs, at, reports, names = [], "", set(), [], -1, [], {}
+    cut = None  # 最後の報告が届いた所。[自分の文の数, ツールの出力の数, そのあとのツール]
     for i, line in enumerate(open(path, encoding="utf-8", errors="replace")):
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        c = e.get("message", {}).get("content", [])
+        if not isinstance(e, dict) or not isinstance(e.get("message"), dict):
+            continue
+        c = e["message"].get("content", [])
+        if not isinstance(c, (str, list)):
+            continue
         if e.get("type") == "user":
             if isinstance(c, str) or not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
-                if NOT_HUMAN.search(text_of(c)):
+                if whole:
+                    continue
+                if not is_human(e, c):
+                    if origin_kind(e) == "peer":
+                        reports.append(text_of(c))
+                        cut = [len(texts), len(outs), set()]
                     continue  # 通知や差し戻しは人の発言ではない。ターンの始まりに数えず、証拠も消さない
-                texts, tools, outs, at = [], set(), [], i
+                texts, tools, outs, at, reports, cut = [], set(), [], i, [], None
                 user = text_of(c)
             else:
-                outs.append(result_text(c))
+                for x in c:
+                    if not (isinstance(x, dict) and x.get("type") == "tool_result"):
+                        continue
+                    text = result_text([x])
+                    name, inp = names.get(x.get("tool_use_id"), (None, {}))
+                    if name in AGENT_TOOLS:
+                        if not launched(e, text):
+                            reports.append(text)
+                            cut = [len(texts), len(outs), set()]
+                    elif is_evidence(name, inp):
+                        outs.append(text)
             continue
         if e.get("type") != "assistant":
             continue
@@ -162,10 +264,15 @@ def this_turn(path: str):
             for x in c:
                 if isinstance(x, dict) and x.get("type") == "tool_use":
                     tools.add(str(x.get("name", "")))
+                    if cut is not None:
+                        cut[2].add(str(x.get("name", "")))
+                    if isinstance(x.get("id"), str):
+                        names[x["id"]] = (str(x.get("name", "")), x["input"] if isinstance(x.get("input"), dict) else {})
         t = text_of(c)
         if t.strip():
             texts.append(t)
-    return texts, user, tools, recent(outs), at
+    after = None if cut is None else (cut[0], cut[2], recent(outs[cut[1]:]))
+    return texts, user, tools, recent(outs), at, recent(reports), after
 
 
 def seen_file(session_id: str):
@@ -260,6 +367,29 @@ def strip_quotes(s: str) -> str:
     return re.sub(r"「[^」]*」|`[^`]*`", "", s)
 
 
+def agent_view(d: dict):
+    """エージェントの終わりの入力なら (記録のパス, 報告の文)。見ずに通すなら ("", "")。Stop の入力は None。"""
+    if agent_report is not None:
+        return agent_report.view(d)
+    return ("", "") if d.get("hook_event_name") in ("SubagentStop", "PreToolUse") else None
+
+
+def check_report(path: str, report: str) -> list:
+    """エージェントの報告の、根拠の無い完了。報告の文を、そのエージェントの記録のツールの出力と照合する。"""
+    _, _, tools, outs, _, _, _ = this_turn(path, whole=True)
+    out, green = "\n".join(outs), passed(outs)
+    said = strip_quotes(report)
+    if HONEST.search(said):
+        return []
+    found = [msg for _, pat, ok, msg in BACKED if pat.search(said) and not ok(tools - AGENT_TOOLS, out, green)]
+    if BACKED[4][1].search(said) and (FAIL_OUT.search(out) or CI_FAIL.search(out)) and not green:
+        found.append("ツールの出力に FAILED や誤りがあるのに「通った」と書いている")
+    m = CLAIM.search(said)
+    if m and not EVIDENCE.search(report):
+        found.append(f"「{m.group(0)}」に根拠（動かした出力、コミットのハッシュ、ファイルの場所）が無い")
+    return found
+
+
 def main() -> int:
     if os.environ.get("DONE_CHECK_OFF") == "1":
         return 0
@@ -267,11 +397,27 @@ def main() -> int:
         d = json.load(sys.stdin)
     except ValueError:
         return 0
+    if not isinstance(d, dict):
+        return 0
+    agent = agent_view(d)
+    if agent is not None:
+        path, report = agent
+        if not path or not report.strip():
+            return 0
+        try:
+            found = check_report(path, report)
+        except OSError:
+            return 0
+        if not found:
+            return 0
+        print("報告に、根拠の無い完了がある（" + "／".join(found) + "）。その出力が出るツールを呼んで結果を報告に書くか、"
+              "やっていない・確かめていないと書いて、報告を出し直す（verify-before-done）", file=sys.stderr)
+        return 2
     path = d.get("transcript_path")
     if not path or not os.path.isfile(path):
         return 0
     try:
-        texts, user, tools, outs, at = this_turn(path)
+        texts, user, tools, outs, at, reports, after = this_turn(path)
     except OSError:
         return 0
     key = turn_key(user, at)
@@ -302,22 +448,46 @@ def main() -> int:
     progress = [l for l in said_now if l[0] in MARKS and PROGRESS.search(l)]
     uncovered = directives >= 2 and marked == 0 and not UNDONE.search(text)
     pushback = [l for l in lines if PUSHBACK.search(strip_quotes(l)) and "権限" not in l] if corrected else []
-    # 完了の語を、このターンのツールの出力と照合する
-    unbacked = [] if honest else [(name, msg) for name, pat, ok, msg in BACKED if pat.search(said) and not ok(tools, out, green)]
-    contradiction = bool(BACKED[4][1].search(said)) and bool(FAIL_OUT.search(out) or CI_FAIL.search(out)) and not green and not honest
+    # 完了の語を、このターンのツールの出力と照合する。担当の報告は主張なので、自分のツールの出力とは分けて見る
+    own = tools - AGENT_TOOLS
+    told = "\n".join(reports)
+    relayed = bool(reports) and bool(RELAYED.search(said))
+    unbacked, relay_only = [], []
+    if after is None:
+        said_before, said_after, own_after, out_after, green_after = said, "", own, out, green
+    else:  # 報告が届く前の文と、届いたあとの文に分ける
+        said_before, said_after = strip_quotes("\n".join(texts[:after[0]])), strip_quotes("\n".join(texts[after[0]:]))
+        own_after, out_after, green_after = after[1] - AGENT_TOOLS, "\n".join(after[2]), passed(after[2])
+    for name, pat, ok, msg in [] if honest else BACKED:
+        if pat.search(said_before) and not ok(own, out, green):
+            unbacked.append((name, msg))
+        elif pat.search(said_after) and not ok(own_after, out_after, green_after):
+            # 報告が届いたあとの完了の語に、届いたあとの自分の出力が無い。担当の報告か、届く前の出力まで入れれば根拠があるなら、
+            # 報告として伝えていれば通し、自分の完了として書いていれば差し戻す
+            if ok(own | EDIT_TOOLS, out + "\n" + told, green or passed(reports)):
+                if not relayed:
+                    relay_only.append(name)
+            else:
+                unbacked.append((name, msg))
+    seen_out = out + "\n" + told  # 落ちた結果は、担当の報告に書いてあっても、通ったと書く前に読む物
+    contradiction = (bool(BACKED[4][1].search(said)) and bool(FAIL_OUT.search(seen_out) or CI_FAIL.search(seen_out))
+                     and not (green or passed(reports)) and not honest)
     retraction = bool(RETRACTION.search(said))
     record(d.get("session_id", ""), {"lines": len(lines), "questions": questions, "outside_marks": outside,
                                      "claim": claim, "claim_without_evidence": bare, "corrected": corrected, "pushback": len(pushback),
                                      "directives": directives, "marked": marked, "plan_lines": plan, "progress_lines": len(progress), "future_plan_lines": len(future),
-                                     "tools": len(tools), "unbacked": [n for n, _ in unbacked], "contradiction": contradiction, "retraction": retraction})
+                                     "tools": len(tools), "unbacked": [n for n, _ in unbacked], "contradiction": contradiction, "retraction": retraction,
+                                     "relay_only": relay_only})
     reasons = []
     if pushback:
         reasons.append(f"訂正への返事に反論の形がある（「{PUSHBACK.search(strip_quotes(pushback[0])).group(0)}」）。1文で認めて、言われた通りに直したものだけを出す。"
                        "代案は直したあとに ❓ で1行だけ（follow-instructions。反抗の禁止）。")
     if contradiction:
         reasons.append("ツールの出力に FAILED や誤りがあるのに「通った」と書いている。落ちた出力をそのまま貼り、直っていないなら「直っていない」と書く（verify-before-done）。")
-    for name, msg in unbacked:
+    for _, msg in unbacked:
         reasons.append(f"{msg}。やったなら、その出力が出るツールを呼んで結果を貼る。やっていないなら「やっていない」「見ていない」と書く（verify-before-done）。")
+    if relay_only:
+        reasons.append(f"完了の主張の根拠が、担当（Agent）の報告か、報告が届く前の出力にしか無い。{RELAY_FIX}（verify-before-done）。")
     if bare:
         m = CLAIM.search(said)
         reasons.append(f"「{m.group(0)}」と書いているが、根拠（動かした出力、URL、コミットのハッシュ、ファイルの場所）が無い。"

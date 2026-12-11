@@ -45,7 +45,8 @@ GIT_WRITE = re.compile(r"\bgit\b[^\n;|&]*?\s(?:commit|push)\b")
 # PreToolUse のフックに止められた呼び出しの結果。is_error が付かない形でも文に出る。起きていない作業は数えない
 BLOCKED = re.compile(r"hook error|PreToolUse[^\n]{0,60}(?:blocked|denied|returned)|blocking hook|<tool_use_error>", re.I)
 ESCAPE = re.compile(r"(?m)^\s*[❌🔵🟡❕❗]\s*Issue[:：]\s*読めない\s*[（(]\s*[^）)\s]")
-RAN = re.compile(r"issues\.py\b")
+# 読む側のコマンドだけを見る。file（Issue を作る）と fixes（閉じる行を出す）が 3 で終わっても、Issue を読もうとしたことにはならない
+RAN = re.compile(r"issues\.py\b(?![^\n;|&]*\s(?:file|fixes)\b)")
 EXIT_3 = re.compile(r"\s*Exit code 3\b")
 FAILED_HOURS = 6
 

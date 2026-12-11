@@ -21,7 +21,8 @@ BIG = 5 * 1024 * 1024
 
 def sh(cmd, timeout=120):
     try:
-        r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout)  # code-check: ignore 固定の文字列（ユーザーの入力は入らない）
+        # errors="replace": -z で受けた一覧に UTF-8 でない名前が 1 つあっても、そこで落ちずに、ほかのファイルを見る
+        r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, errors="replace", timeout=timeout)  # code-check: ignore 固定の文字列（ユーザーの入力は入らない）
         return r.returncode, r.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
@@ -62,8 +63,9 @@ def main() -> int:
     out.append("")
 
     # 余計なファイル、大きなファイル、空のディレクトリ
-    code, files = sh(["git", "ls-files"])
-    tracked = files.splitlines()
+    # -z で受ける。日本語などの名前に git が引用符を付けて出し、名前の終わりが合わず、大きさも取れずに、一覧から黙って抜けるため
+    code, files = sh(["git", "ls-files", "-z"])
+    tracked = [f for f in files.split("\0") if f]
     junk = [f for f in tracked if JUNK.search(f)]
     big = []
     for f in tracked:

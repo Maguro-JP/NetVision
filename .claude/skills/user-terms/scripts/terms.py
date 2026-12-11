@@ -111,7 +111,8 @@ def find(text: str, rows=None, only=None):
 
 
 def added_lines(base: str, path: str):
-    r = subprocess.run(["git", "diff", "-U0", base, "--", path], capture_output=True, text=True)
+    # 色の記号や外の diff（color.ui、diff.external）で差分の形が変わると「@@」の行を読めず、変えた文書が黙って抜けるため、設定に関わらず同じ形にそろえる
+    r = subprocess.run(["git", "diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, "--", path], capture_output=True, text=True)
     nums = set()
     for m in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", r.stdout, re.M):
         start, count = int(m.group(1)), int(m.group(2) or 1)
@@ -125,9 +126,10 @@ def is_exempt(path: str) -> bool:
 
 def check_diff(base: str) -> int:
     rows = load_table()
-    r = subprocess.run(["git", "diff", "--name-only", "--diff-filter=AM", base, "--", "*.md", "*.txt"], capture_output=True, text=True)
+    # -z で受け、NUL で区切る。日本語などの名前に git が引用符を付けて出し、空白で区切ると空白のある名前も切れて、文書が検査から黙って抜けるため
+    r = subprocess.run(["git", "diff", "--name-only", "-z", "--diff-filter=AM", base, "--", "*.md", "*.txt"], capture_output=True, text=True, errors="replace")
     total = 0
-    for f in r.stdout.split():
+    for f in r.stdout.split("\0"):
         if is_exempt(f) or not Path(f).is_file():
             continue
         nums = added_lines(base, f)

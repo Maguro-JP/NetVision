@@ -2,7 +2,7 @@
 """人に見られる前に、中身を精査する。鍵ではなく「名前・連絡先・ID・費用・内部の場所・不快な表現」を見る。
 
   audit.py --tree                    作業ツリー（追跡していないファイルも）
-  audit.py --diff [<base>..<head>]   差分（省略時は未コミットの変更）
+  audit.py --diff [<base>..<head>]   差分（省略時は未コミットの変更。追跡していないファイルも）
   audit.py --history                 全コミット（追加行、コミットメッセージ、著者、消したファイル）
   audit.py --github <owner/repo>     GitHub 側（説明・Issue と PR の本文とコメント・リリース・設定）
   audit.py --all <owner/repo>        上の全部
@@ -17,7 +17,7 @@ private でも人は読む（共同作業者、レビュー担当、将来の公
 （正規表現は値に対して、`path:<glob>` はファイルに対して）。
 鍵やトークンは secret-leak-check の scan.py が見る。ここでは重ねて見ない。
 """
-import argparse, json, os, re, subprocess, sys
+import argparse, json, locale, os, re, subprocess, sys
 from pathlib import Path
 
 IGNORE_MARK = "content-audit: ignore"
@@ -98,6 +98,95 @@ def run(cmd, check=False):
     if check and r.returncode != 0:
         raise RuntimeError(r.stderr.strip() or r.stdout.strip() or f"{cmd[0]} が失敗")
     return r.stdout
+
+
+_C_ESCAPE = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
+
+
+def diff_path(line):
+    """差分の「+++ b/…」の行から、ファイルの名前を取り出す。その行でなければ None。
+
+    git は、日本語や引用符を含む名前を "b/\\343\\203…" のように引用符で囲んで出し（8 進と \\" など）、
+    空白を含む名前には行の終わりにタブを足す。そのまま使うと名前がずれ、行を前のファイルの物として
+    飛ばしたり、ファイル名のルールが掛からなくなる。core.quotepath を切っても引用符とタブの形は残るので、
+    設定に頼らず、ここで元の名前に戻す。
+    """
+    if not line.startswith("+++ "):
+        return None
+    name = line[4:]
+    if name.endswith("\t"):
+        name = name[:-1]
+    if len(name) >= 2 and name.startswith('"') and name.endswith('"'):
+        def one(m):
+            e = m.group(1)
+            return bytes([int(e, 8)]) if len(e) == 3 else _C_ESCAPE.get(e, e)
+        name = re.sub(rb"\\([0-3][0-7]{2}|.)", one, name[1:-1].encode()).decode(errors="replace")
+    return name[2:] if name.startswith("b/") else None
+
+
+# 差分を読むときに git に渡す。ユーザーの git の設定で出力の形が変わると、名前や行を読めずに「検出なし」で通るため、
+# 形を決める物を引数で固定する（引数は設定より優先される）。順に、前後の行を出さない、色を付けない（color.ui）、
+# 外の差分のコマンドを使わない（diff.external）、近いかたまりをつながない（diff.interHunkContext）、
+# 名前の前は a/ と b/（diff.noprefix、diff.mnemonicPrefix）
+DIFF_OPTS = ["--unified=0", "--no-color", "--no-ext-diff", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/"]
+
+
+def text_lines(data):
+    """ファイルや差分の中身（バイト）を、行に分けて返す。
+
+    行は改行（LF）だけで分ける。--tree と --diff で分け方が違うと、CR や改ページのある行で、同じ行が別の番号になる。
+    """
+    return data.decode(locale.getpreferredencoding(False), "replace").split("\n")
+
+
+def blob(rev, path):
+    """コミットの版の、ファイルの中身（バイト）。"""
+    return subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], capture_output=True).stdout
+
+
+def changed_files(command, *args):
+    """git diff か git log から、足した・変えたファイルを (コミット, 名前, バイナリか) で順に返す。git diff のコミットは None。
+
+    --numstat は、バイナリのファイルの行の数を「-」で出す。名前は -z で受け、--no-renames で、名前を変えた先を
+    足したファイルとして受ける。消したファイル（--diff-filter=d で外す）は返さない。git log には
+    --format=%x01%H を渡し、\x01 で始まる所をコミットとして読む。
+    """
+    sha = None
+    for rec in run(["git", command, "--numstat", "-z", "--no-renames", "--diff-filter=d", *args]).split("\0"):
+        rec = rec.lstrip("\n")
+        if rec.startswith("\x01"):
+            sha = rec[1:]
+        elif rec.count("\t") >= 2:
+            added, _, name = rec.split("\t", 2)
+            yield sha, name, added == "-"
+
+
+def diff_lines(command, *args):
+    """git diff か git show の差分から、足した行を (名前, 行番号, 中身) で順に返す。
+
+    名前の行と中身の行は、行の頭ではなく差分の形で見分ける。「diff --」の見出しから最初の「@@」までにある
+    行だけが名前の行で、「@@」のあとの + で始まる行は全部中身。行の頭だけで見分けると、中身が「++ b/…」の行を
+    名前の行と読み違えて、続く行を別のファイルの物として飛ばし、「++」で始まる中身の行も見ない。
+    行は改行（LF）だけで分ける。行の中の改ページや単独の CR でも分けると、後ろが + で始まらない行になって
+    見落とし、CR のあとに見出しの形を書かれると、続く行を別のファイルの物として読む。text=True で受けると
+    CR が改行に直されるので、バイトで受けて自分で文字にする。
+    """
+    out = subprocess.run(["git", command, *DIFF_OPTS, *args], capture_output=True).stdout
+    path, ln, head = "?", 0, False
+    for line in text_lines(out):
+        if line.startswith("diff --"):
+            head = True
+        elif line.startswith("@@"):
+            head = False
+            m = re.search(r"\+(\d+)", line)
+            ln = int(m.group(1)) if m else 0
+        elif head:
+            p = diff_path(line)
+            if p is not None:
+                path = p
+        elif line.startswith("+"):
+            yield path, ln, line[1:]
+            ln += 1
 
 
 def redact(s: str) -> str:
@@ -247,50 +336,65 @@ class Audit:
     # 作業ツリー
     def tree(self):
         # 追跡していないファイルも見る。次の git add で入るものは「これから出すもの」
-        files = run(["git", "ls-files", "--cached", "--others", "--exclude-standard"]).splitlines() \
+        # -z で受けるのは、日本語などの名前に git が引用符を付けて出し、その名前では開けずに飛ばしてしまうため
+        files = [f for f in run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0") if f] \
             or [str(p) for p in Path(".").rglob("*") if p.is_file()]
+        self.scan_files(files, "作業ツリー")
+
+    def scan_files(self, files, where, rev=None):
+        """ファイルの名前と中身を見る。rev があれば、手元のファイルではなく、そのコミットの版の中身を読む。"""
         for f in files:
             if self.allow.path_skip(f):
                 continue
-            self.scan_filename(f, "作業ツリー", STILL)
+            self.scan_filename(f, where, STILL)
             if Path(f).suffix.lower() in BINARY_SUFFIX:
                 continue
             try:
-                text = Path(f).read_text(errors="replace")
+                data = blob(rev, f) if rev else Path(f).read_bytes()
             except (OSError, IsADirectoryError):
                 continue
-            for i, line in enumerate(text.splitlines(), 1):
-                self.scan_line(line, "作業ツリー", f"{f}:{i}", STILL)
+            for i, line in enumerate(text_lines(data), 1):
+                self.scan_line(line, where, f"{f}:{i}", STILL)
 
     # 差分
     def diff(self, rng):
-        cmd = ["git", "diff", "--unified=0"] + ([rng] if rng else ["HEAD"])
-        path, ln = "?", 0
-        for line in run(cmd).splitlines():
-            if line.startswith("+++ b/"):
-                path = line[6:]
-                if not self.allow.path_skip(path):
-                    self.scan_filename(path, "差分", STILL)
-            elif line.startswith("@@"):
-                m = re.search(r"\+(\d+)", line)
-                ln = int(m.group(1)) if m else 0
-            elif line.startswith("+") and not line.startswith("+++"):
-                if not self.allow.path_skip(path):
-                    self.scan_line(line[1:], "差分", f"{path}:{ln}", STILL)
-                ln += 1
+        # 範囲に「..」が無いときは、作業ツリーとの比較です。git diff は追跡していないファイルを出さないので、足して見ます
+        # （次の git add でコミットに入るため。.gitignore で外した物は入らないので除きます）。
+        # コミットの範囲（base..head）には、その範囲に無い手元のファイルを混ぜません。
+        # -z で受けるのは、日本語などの名前に git が引用符を付けて出し、その名前では開けなくなるためです
+        if not rng or ".." not in rng:
+            out = run(["git", "ls-files", "-z", "--others", "--exclude-standard"])
+            self.scan_files([f for f in out.split("\0") if f], "差分")
+        rng = rng or "HEAD"
+        # ファイル名のルールは、差分に出たファイルの名前の一覧で掛ける。バイナリ・空・名前だけ変えたファイルは、足した行も
+        # 名前の行（+++）も差分に出ないので、行を読む所で掛けると抜ける。消したファイルには掛けない。
+        # バイナリのファイルは、足した行が差分に出ないので、その版の中身を --tree と同じ読み方で見る。
+        # コミットの範囲（base..head）は head の版を、作業ツリーとの比較は手元のファイルを読む
+        head = (rng.split("..")[-1].lstrip(".") or "HEAD") if ".." in rng else None
+        binaries = []
+        for _, f, binary in changed_files("diff", rng):
+            if binary:
+                binaries.append(f)
+            elif not self.allow.path_skip(f):
+                self.scan_filename(f, "差分", STILL)
+        self.scan_files(binaries, "差分", head)
+        for path, ln, text in diff_lines("diff", rng):
+            if not self.allow.path_skip(path):
+                self.scan_line(text, "差分", f"{path}:{ln}", STILL)
 
     # 履歴
     def history(self):
         state = seen_state(self.public)
         # 追加行
         for sha in run(["git", "rev-list", "--all"]).split():
-            path = "?"
-            for line in run(["git", "show", "--unified=0", "--format=", sha]).splitlines():
-                if line.startswith("+++ b/"):
-                    path = line[6:]
-                elif line.startswith("+") and not line.startswith("+++"):
-                    if not self.allow.path_skip(path) and Path(path).suffix.lower() not in BINARY_SUFFIX:
-                        self.scan_line(line[1:], "履歴", f"{sha[:8]}:{path}", state)
+            for path, _, text in diff_lines("show", "--format=", sha):
+                if not self.allow.path_skip(path) and Path(path).suffix.lower() not in BINARY_SUFFIX:
+                    self.scan_line(text, "履歴", f"{sha[:8]}:{path}", state)
+        # バイナリのファイルは、足した行が差分に出ないので、足した・変えたコミットの版の中身を --tree と同じ読み方で見る
+        for sha, f, binary in changed_files("log", "--all", "--format=%x01%H"):
+            if binary and not self.allow.path_skip(f) and Path(f).suffix.lower() not in BINARY_SUFFIX:
+                for line in text_lines(blob(sha, f)):
+                    self.scan_line(line, "履歴", f"{sha[:8]}:{f}", state)
         # コミットメッセージと著者
         authors = {}
         raw = run(["git", "log", "--all", "--date=iso-strict", "--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%B%x1e"])
@@ -310,8 +414,9 @@ class Audit:
             if not self.allow.value_ok(ae) and "@" in ae:
                 self.add("high", "履歴", "著者のメールアドレス", "メールアドレス", ae, state)
         # 一度でも追加されたファイル名
-        present = set(run(["git", "ls-files"]).splitlines())
-        ever = set(run(["git", "log", "--all", "--diff-filter=A", "--name-only", "--format="]).split("\n"))
+        present = set(run(["git", "ls-files", "-z"]).split("\0"))
+        # --no-renames で、名前を変えた先も足したファイルとして受ける（付けないと、名前だけ変えたファイルが抜ける）
+        ever = set(run(["git", "log", "-z", "--all", "--no-renames", "--diff-filter=A", "--name-only", "--format="]).split("\0"))
         for f in sorted(x for x in ever if x):
             if not self.allow.path_skip(f):
                 self.scan_filename(f, "履歴", state, exists=f in present)

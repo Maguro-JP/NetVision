@@ -5,12 +5,18 @@
 バグを会話の中だけで知っていても、セッションが閉じれば消え、次のサイクルは新しい機能から始めてしまう。
 1 件 1 節で帳簿に書けば、開発のサイクルの最初に「直していないバグがあるか」を機械で答えられる。
 
+帳簿はリポジトリの中のファイルなので、GitHub の画面からは見えにくい。バグは GitHub の Issue にも残す。
+--add は、帳簿に足したあと、auto-dev の issues.py file で Issue を作り、節の「Issue」の欄に番号を書く。
+知った所が `Issue #N` の節は、その Issue が元なので作らない。作れなかったときは、理由を 1 行出し、欄は空のままにする（作ったように見せない）。
+
 使い方:
   bugs.py --list [--open] [--json]                 一覧（--open は直していない物だけ）
   bugs.py --add "<症状を 1 行で>" [--severity 致命的|重い|軽い] [--repro "<再現の手順>"] [--source "<知った所>"] [--detail "<詳しい症状>"]
-                                                   1 件足す。重さを書かなければ語から決め、迷う物は重い側にする
+                                                   1 件足す。重さを書かなければ語から決め、迷う物は重い側にする。Issue も作る
   bugs.py --set B-003 [--state 未修正|修正中|確認待ち|修正済み|対象外] [--severity …] [--commit <コミット>] [--release <修正版>] [--repro …]
-                                                   その節を書き換える。修正済みにすると、直した日が入る
+              [--evidence "<動かしたコマンドと出力>"] [--issue <番号>]
+                                                   その節を書き換える。修正済みにすると、直した日が入る。
+                                                   --evidence は、直っていた・再現しないと決めた根拠を「根拠」の欄に書く
   bugs.py --count [--strict]                       直していない致命的の数。--strict は 1 件でもあれば終了コード 1
   bugs.py --stats [--since YYYY-MM-DD]             日報・週報に写す 1 行（見つけた、直した、残り、致命的を直すまでの時間）
   どれも --root DIR でリポジトリの根を指せる（既定は git の根）
@@ -31,7 +37,13 @@ TEMPLATE = Path(__file__).resolve().parent.parent / "assets" / "bugs.md"
 SEVERITIES = ["致命的", "重い", "軽い"]
 STATES = ["未修正", "修正中", "確認待ち", "修正済み", "対象外"]
 # 節に書く欄と、その順番
-FIELDS = ["重さ", "状態", "見つけた日", "知った所", "症状", "再現の手順", "直したコミット", "修正版", "直した日"]
+FIELDS = ["重さ", "状態", "見つけた日", "知った所", "Issue", "症状", "再現の手順", "直したコミット", "修正版", "直した日"]
+# 書いたときだけある欄。--add は空の行を作らない
+OPTIONAL = ["根拠"]
+ISSUES = Path(__file__).resolve().parent.parent.parent / "auto-dev" / "scripts" / "issues.py"
+# 「知った所」の Issue の形。入れ物（ツールが書き足す Issue）の項目は「Issue #103 の 2」「Issue #103 の B2」のように、英数字で始まる番号を続ける。
+# 「Issue #102 の報告」のように、日本語が続く物は、Issue そのものを指す。項目を Issue そのものと読むと、直したときの Fixes #N が入れ物ごと閉じる
+ISSUE_REF = re.compile(r"Issue\s*#(\d+)(?:\s*の\s*([A-Za-z0-9][A-Za-z0-9_.-]*))?", re.I)
 
 # 致命的: クラッシュ、起動しない、操作不能、データの破損や消失、情報の漏洩、悪用できる脆弱性
 FATAL = re.compile(
@@ -87,7 +99,7 @@ def parse(text: str) -> list:
         if not m:
             continue
         b = {"id": m.group(1), "title": m.group(2).strip()}
-        for f in FIELDS:
+        for f in FIELDS + OPTIONAL:
             v = re.search(rf"^- {re.escape(f)}[:：][ \t]*(.*)$", part, re.M)
             b[f] = v.group(1).strip() if v else ""
         out.append(b)
@@ -99,6 +111,17 @@ def load(root: Path) -> list:
         return parse((root / FILE).read_text(encoding="utf-8"))
     except OSError:
         return []
+
+
+def issue_of(b: dict) -> tuple:
+    """その節の Issue の (番号, 入れ物の項目の番号)。無ければ (0, "")。
+    「Issue」の欄（#N）が先。欄が空なら「知った所」の `Issue #N` を読む（Issue から写した節は、元の Issue がその Issue）。
+    項目の番号がある物は、入れ物の中の 1 項目で、その Issue を閉じても項目だけは閉じられない。"""
+    m = re.search(r"#(\d+)", b.get("Issue", ""))
+    if m:
+        return int(m.group(1)), ""
+    m = ISSUE_REF.search(b.get("知った所", ""))
+    return (int(m.group(1)), m.group(2) or "") if m else (0, "")
 
 
 def is_open(b: dict) -> bool:
@@ -130,8 +153,11 @@ def add(root: Path, title: str, severity: str = "", repro: str = "", source: str
     title = _clean(title)
     nums = [int(b["id"][2:]) for b in parse(text)]
     b = {"id": f"B-{(max(nums) + 1) if nums else 1:03d}", "title": title,
-         "重さ": severity or judge(f"{title} {detail}"), "状態": "未修正", "見つけた日": now(), "知った所": _clean(source),
+         "重さ": severity or judge(f"{title} {detail}"), "状態": "未修正", "見つけた日": now(), "知った所": _clean(source), "Issue": "",
          "症状": _clean(detail) or title, "再現の手順": _clean(repro), "直したコミット": "", "修正版": "", "直した日": ""}
+    number, item = issue_of(b)
+    if number and not item:
+        b["Issue"] = f"#{number}"  # Issue から写した節。元の Issue がその Issue
     lines = [f"## {b['id']} {title}"] + [f"- {f}: {b[f]}".rstrip() for f in FIELDS]
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
@@ -161,6 +187,29 @@ def set_fields(root: Path, bug_id: str, values: dict):
         p.write_text("".join(parts), encoding="utf-8")
         return next(b for b in parse("".join(parts)) if b["id"] == bug_id)
     return None
+
+
+def has_origin(root: Path) -> bool:
+    """origin があるか。無いリポジトリには、Issue を作る先が無い。"""
+    try:
+        r = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and bool(r.stdout.strip())
+
+
+def file_issue(root: Path, bug_id: str) -> str:
+    """その節の Issue を作らせ（auto-dev の issues.py file）、出力の文を返す。作る手順は issues.py の 1 か所に置く。
+    作れなかったときの文（❌ Issue: 作れない…）も、そのまま返す。呼んだ側は、作れなかったことを作ったように見せない。"""
+    if not ISSUES.is_file():
+        return "Issue は作っていない（auto-dev の issues.py が無い。skill-sync で入れる）"
+    if not has_origin(root):
+        return "Issue は作っていない（origin が無いリポジトリ）"
+    try:
+        r = subprocess.run([sys.executable, str(ISSUES), "file", bug_id, "--root", str(root)], capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"❌ Issue: 作れない（issues.py file を動かせない: {str(e)[:80]}）。帳簿の Issue の欄は空のまま"
+    return (r.stdout + r.stderr).strip()
 
 
 def _when(s: str):
@@ -212,6 +261,8 @@ def main() -> int:
     ap.add_argument("--detail")
     ap.add_argument("--commit")
     ap.add_argument("--release")
+    ap.add_argument("--evidence")
+    ap.add_argument("--issue", metavar="番号")
     ap.add_argument("--root")
     a = ap.parse_args()
     root = root_of(a.root)
@@ -222,12 +273,23 @@ def main() -> int:
         print(f"{b['id']} を足しました（{b['重さ']}）{guess}: {FILE}")
         if b["重さ"] == "致命的":
             print("致命的です。今の作業を止めて区切り、修正版を出します（bug-first の 5）")
+        if not issue_of(b)[0]:
+            said = file_issue(root, b["id"])
+            if said:
+                print(said)
         return 0
     if a.set:
+        issue = ""
+        if a.issue:
+            m = re.fullmatch(r"#?(\d+)", a.issue.strip())
+            if not m:
+                print(f"--issue は Issue の番号で渡す（{a.issue[:20]}）", file=sys.stderr)
+                return 2
+            issue = f"#{m.group(1)}"
         values = {k: v for k, v in (("状態", a.state), ("重さ", a.severity), ("再現の手順", a.repro), ("知った所", a.source),
-                                    ("症状", a.detail), ("直したコミット", a.commit), ("修正版", a.release)) if v}
+                                    ("症状", a.detail), ("直したコミット", a.commit), ("修正版", a.release), ("根拠", a.evidence), ("Issue", issue)) if v}
         if not values:
-            print("変える欄がありません（--state、--severity、--commit、--release、--repro、--source、--detail のどれかを付ける）", file=sys.stderr)
+            print("変える欄がありません（--state、--severity、--commit、--release、--repro、--source、--detail、--evidence、--issue のどれかを付ける）", file=sys.stderr)
             return 2
         b = set_fields(root, a.set, values)
         if b is None:

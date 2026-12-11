@@ -44,6 +44,7 @@ def clean_env(home: str = "") -> dict:
     if gitconfig.is_file() and "GIT_CONFIG_GLOBAL" not in env:
         env["GIT_CONFIG_GLOBAL"] = str(gitconfig)
     env["HOME"] = home or STATE
+    env["SKILL_SYNC_STALE_FETCH"] = "0"  # 測定の中で、リモートに取りに行かせない（skill-sync の stale_branch.py）
     return env
 
 

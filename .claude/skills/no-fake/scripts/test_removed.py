@@ -105,6 +105,29 @@ class Cli(unittest.TestCase):
         self.assertEqual(data["counts"]["ファイル"], 1)
         self.assertEqual(self.listing()[1].strip().splitlines()[-1], "消えた物: 関数 0 / クラス 0 / export 0 / テスト 0 / ファイル 0 / 設定 0 / UI 0 / ルート 0")
 
+    def test_files_with_a_quote_or_a_backslash_in_their_names_are_listed_under_their_own_names(self):
+        # git は、引用符やバックスラッシュのある名前に引用符を付けて出す。そのまま読むと、前の中身を取れずに、消えた物が一覧から黙って抜ける
+        root = Path(self.dir)
+        names = ['q"uote.py', "back\\slash.py", "古い道具.py"]
+        try:
+            for i, n in enumerate(names):
+                (root / n).write_text(f"def helper_{i}(x):\n    return x * {i + 2} + {i + 11}\n", encoding="utf-8")
+            (root / 'keep"it.py').write_text("def keep_a(x):\n    return x - 100\n\n\ndef lost_b(x):\n    return x - 200\n", encoding="utf-8")
+        except OSError:
+            self.skipTest("この環境では、引用符やバックスラッシュのある名前のファイルを作れない")
+        sh(self.dir, "git", "add", "-A")
+        sh(self.dir, "git", "commit", "-q", "-m", "names")
+        for n in names:
+            (root / n).unlink()
+        (root / 'keep"it.py').write_text("def keep_a(x):\n    return x - 100\n", encoding="utf-8")
+        # 名前を変えたファイルは、一覧に前の名前と今の名前の 2 つが並ぶ。読み違えると、後ろのファイルの名前がずれる
+        sh(self.dir, "git", "mv", "app/store.py", "app/moved.py")
+        (root / "app" / "moved.py").write_text(OLD_PY.split("\n    def put")[0] + "\n", encoding="utf-8")
+        code, out = self.listing("--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted((i["kind"], i["path"], i["name"]) for i in json.loads(out)["removed"]),
+                         sorted([("ファイル", n, n) for n in names] + [("関数", 'keep"it.py', "lost_b"), ("関数", "app/moved.py", "Store.put")]))
+
     def test_reason_in_the_commit_message_takes_it_off_the_list(self):
         sh(self.dir, "git", "rm", "-q", "app/old.py")
         sh(self.dir, "git", "commit", "-q", "-m", "old を外す\n\nno-fake: ignore app/old.py（使う所が無くなった）")

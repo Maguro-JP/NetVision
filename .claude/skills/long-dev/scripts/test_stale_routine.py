@@ -7,15 +7,20 @@
   - 人が書いた一言には、古い決まりと同じ語があっても、何も出ない（ユーザーの今の一言に、フックが言い返さない）
   - 通知として届いた文（ReadNotifications の結果）では、予約の起動の本文だけを見る。GitHub の通知とほかのツールの結果は見ない
   - 無害な入力と壊れた入力で落ちない。配る登録（ひな形）に、2 つのイベントで入っている
+  - 差し込みに、文を直すコマンド（routine_fix.py --last）が入り、古い文の控え（保存されている文と同じ物）が残ります
+  - 通知を読むツールの入力を受けるたびに、入力の形だけ（本文は書きません）が記録に残ります。実際の起動で動いたかを、あとで確かめるための物です
 
 通知の形は、会話の記録の実物（2026-11-14 から 2026-12-04）に合わせた。フックに渡る tool_response の実物は見ていない。
 """
 
+import atexit
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -24,6 +29,9 @@ HOOK = SKILL / "hooks" / "stale_routine.py"
 SCHEDULER = SKILL.parent / "scheduler" / "SKILL.md"
 TEMPLATE = SKILL.parent / "repo-bootstrap" / "templates" / "settings.json"
 LIMIT = 400
+STATE = tempfile.mkdtemp(prefix="stale-routine-test-")  # 控えと記録の置き場です。本物の置き場（~/.claude/state）には書きません
+atexit.register(shutil.rmtree, STATE, True)  # テストの置き場を残しません
+FIX = "python3 .claude/skills/long-dev/scripts/routine_fix.py --last"
 
 HEAD = "o/r の long-dev。今日の日付（JST）で次を順にやる。\n"
 STEPS = ("1. 報告: 昨日の作業ブランチの上で書く。1日なら dev-report monthly、月曜なら dev-report weekly、それ以外は dev-report daily\n"
@@ -46,7 +54,7 @@ AGENT_NOW = "Agent ツールのエージェントを常に動かす"
 
 def run(payload, **env):
     """フックを 1 回動かし、(終了コード, 差し込まれる文, 標準エラー) を返す。"""
-    e = dict(os.environ, **env)
+    e = dict(os.environ, **dict({"LONG_DEV_STATE": STATE}, **env))
     if "STALE_ROUTINE_OFF" not in env:
         e.pop("STALE_ROUTINE_OFF", None)
     text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
@@ -80,7 +88,7 @@ class OldRoutine(unittest.TestCase):
     def test_all_three_items_in_one_short_injection(self):
         out = prompt(OLD)
         for want in ("古い決まりが残っている", "CLAUDE.md の「ユーザーの決めたこと」", MERGE_NOW, "「PR 待ち」と書いて止まらない", MARK_NOW, AGENT_NOW,
-                     "long-dev の SKILL.md", "update_trigger", "行は残す"):
+                     FIX, "update_trigger の prompt", "行は残す"):
             self.assertIn(want, out)
         self.assertLessEqual(len(out), LIMIT, out)
 
@@ -127,7 +135,7 @@ class CurrentTemplates(unittest.TestCase):
         # 同じ定型でも、エージェントの指示が無い古い文には、エージェントの項目だけを出す
         old = notified(notes(("trigger_fire", "o/r で auto-dev E=1h を実行する。優先: 取り込みの精度" + FIRED)))
         self.assertIn(AGENT_NOW, old)
-        self.assertIn("scheduler の定型", old)
+        self.assertIn(FIX, old)
         self.assertNotIn(MERGE_NOW, old)
 
 
@@ -173,6 +181,48 @@ class Notifications(unittest.TestCase):
         # 同じ文が一言として届いても、見出しで切って、予約の起動の本文だけを見る
         self.assertIn(MARK_NOW, prompt(text.format(OLD)))
         self.assertEqual(prompt(text.format("子のセッション 2 本を見る。")), "")
+
+
+class Notes(unittest.TestCase):
+    def test_the_stale_text_is_kept_as_stored_for_the_fix_tool(self):
+        with tempfile.TemporaryDirectory() as state:
+            code, out, _ = run({"hook_event_name": "PostToolUse", "session_id": "s9", "tool_name": "ReadNotifications", "tool_input": {},
+                                "tool_response": notes(("github_webhook", "PR の本文"), ("trigger_fire", OLD + FIRED))}, LONG_DEV_STATE=state)
+            self.assertIn(FIX, out)
+            note = json.loads((Path(state) / "last-s9.json").read_text(encoding="utf-8"))["routines"]
+            # 終わりに足される 1 行と、その前の改行 1 つを外した物が、保存されている文です
+            self.assertEqual([(r["trigger_id"], r["text"]) for r in note], [("x", OLD)])
+
+    def test_the_text_form_is_cut_back_to_the_stored_text(self):
+        head = "--- Notification 1 of 1 · id: x · origin: scheduled trigger (the stored prompt of a routine or task on this account) · queued at: t ---\n"
+        with tempfile.TemporaryDirectory() as state:
+            run({"hook_event_name": "PostToolUse", "session_id": "s9", "tool_name": "ReadNotifications",
+                 "tool_response": "Exactly 1 notification was queued.\n\n" + head + OLD.rstrip("\n") + FIRED + "\n\n0 notifications remain queued."}, LONG_DEV_STATE=state)
+            note = json.loads((Path(state) / "last-s9.json").read_text(encoding="utf-8"))["routines"]
+            self.assertEqual(note[0]["text"], OLD.rstrip("\n"))
+
+    def test_every_notification_read_leaves_the_shape_but_not_the_body(self):
+        with tempfile.TemporaryDirectory() as state:
+            for resp in (notes(("trigger_fire", OLD + FIRED)), notes(("github_webhook", "PR の本文")), "文の形の結果"):
+                run({"hook_event_name": "PostToolUse", "session_id": "s9", "tool_name": "ReadNotifications", "tool_response": resp}, LONG_DEV_STATE=state)
+            run({"hook_event_name": "PostToolUse", "session_id": "s9", "tool_name": "Bash", "tool_response": {"stdout": OLD}}, LONG_DEV_STATE=state)
+            run({"hook_event_name": "UserPromptSubmit", "session_id": "s9", "prompt": "続けて"}, LONG_DEV_STATE=state)
+            raw = (Path(state) / "trace.jsonl").read_text(encoding="utf-8")
+            rows = [json.loads(x) for x in raw.splitlines()]
+            # ほかのツールと人の一言は残しません。残すのは、通知を読むツールの 3 回だけです
+            self.assertEqual([(r["event"], r["response"], r["bodies"]) for r in rows],
+                             [("PostToolUse", "dict(notifications,read_at,remaining)", 1), ("PostToolUse", "dict(notifications,read_at,remaining)", 0),
+                              ("PostToolUse", "str", 0)])
+            self.assertEqual(rows[0]["items"], ["マージの確認", "マーク", "エージェント"])
+            self.assertNotIn("long-dev", raw)  # 本文は書きません
+            self.assertRegex(rows[0]["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$")  # 時刻は日本時間です
+
+    def test_a_state_directory_that_cannot_be_written_does_not_stop_the_nudge(self):
+        with tempfile.NamedTemporaryFile() as not_a_dir:
+            code, out, err = run({"hook_event_name": "UserPromptSubmit", "session_id": "s9", "prompt": OLD}, LONG_DEV_STATE=not_a_dir.name)
+            self.assertEqual(code, 0)
+            self.assertIn(FIX, out)
+            self.assertNotIn("Traceback", err)
 
 
 class Harmless(unittest.TestCase):

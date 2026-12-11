@@ -59,6 +59,16 @@ class Reread(unittest.TestCase):
         rows = [user("直して"), use("Edit", file_path="a.md", old_string="x", new_string="y"), result(), use("Bash", command="git diff -- a.md"), result("+y"), text("★\n🟡 疑い: 1 行だけ。")]
         self.assertEqual(self.run_hook(rows)[0], 0)
 
+    def test_notice_or_peer_report_does_not_split_the_turn(self):
+        # 通知や届いた報告は人の一言ではない。編集のあとに挟まっても、読み直しの検査は編集を忘れない
+        edit = [user("直して"), use("Edit", file_path="a.md", old_string="x", new_string="y"), result()]
+        for notice in (user("<task-notification>終わりました</task-notification>"),
+                       dict(user("担当の報告です"), origin={"kind": "peer"}),
+                       dict(user("通知"), isMeta=True)):
+            code, err = self.run_hook(edit + [notice, text("★ 直しました。")])
+            self.assertEqual(code, 2, notice)
+            self.assertIn("読み直していない", err)
+
     def test_work_without_doubt_line_is_blocked(self):
         rows = [user("直して"), use("Edit", file_path="a.py", old_string="x", new_string="y"), result(), use("Bash", command="python3 -I scripts/test_a.py"), result("OK"), text("★ 直しました。")]
         code, err = self.run_hook(rows)

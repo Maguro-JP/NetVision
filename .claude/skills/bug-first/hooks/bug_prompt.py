@@ -2,7 +2,7 @@
 """UserPromptSubmit と SessionStart のフック: バグの報告と、直していないバグを 1 行で差し込む。
 
 ユーザーの決まり: 何よりもバグ修正を優先させる。特に致命的なバグ、クラッシュや操作不能、破損や漏洩等は即修正版を出す。
-バグの報告を受けても、いま進めている作業を続けてしまう。報告のターンに、優先の順番を 1 行で思い出させる。
+バグの報告を受けても、いま進めている作業を続けてしまう。報告のターンに、優先の順番と、帳簿と Issue の両方に残すことを 1 行で思い出させる。
 
 UserPromptSubmit: ユーザーの発言に、バグの症状の言い方（落ちる、固まる、動かない、消えた、エラーが出る、など）があるとき 1 行。
   出さないもの（偽の差し込みを減らす）:
@@ -11,6 +11,7 @@ UserPromptSubmit: ユーザーの発言に、バグの症状の言い方（落�
   - 決まりの話（「落ちたら直して」「クラッシュのときは」）と、語そのものの話（引用の中、「という語」「検出」「判定」）
   - テストや Actions が落ちた話（ci-triage の場面。skill-nudge.sh が案内する）
 SessionStart: 帳簿（docs/reports/bugs.md）に、直していない致命的か重いがあるとき 1 行。帳簿が無いリポジトリでは何も出さない。
+  担当の名前を書いたまま期限を過ぎた節（bug-squad の squad.py の stalled）があれば、その数を同じ行に足す。bug-squad が無いリポジトリでは数えない。
 
 環境変数:
   BUG_FIRST_OFF=1   止める
@@ -23,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _bf  # noqa: E402
 
-LINE = "バグ修正が最優先。重さを決めて帳簿に書き、致命的は今の作業を止めて修正版を出す（bug-first）"
+LINE = "バグ修正が最優先。重さを決めて帳簿と Issue に残し（bugs.py --add が両方に書く）、致命的は今の作業を止めて修正版を出す（bug-first）"
 MAX_LEN = 4000  # これより長い発言は、依頼文や資料の貼り付けとみなす
 SYSTEMISH = re.compile(r"^\s*<|wake reason|task-notification|SYSTEM NOTIFICATION|system-reminder|Stop hook feedback|This session is being continued")
 # 親が子に渡す依頼文のマーク（feedback-session の fanout.py）
@@ -74,8 +75,22 @@ def report(prompt: str) -> str:
     return ""
 
 
+def stuck(root=None) -> list:
+    """担当の名前を書いたまま、期限を過ぎても状態が進んでいない節。期限と数え方は bug-squad の squad.py に 1 か所だけ置く。無ければ空。"""
+    d = _bf.SKILL.parent / "bug-squad" / "scripts"
+    if not (d / "squad.py").is_file():
+        return []
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+    try:
+        import squad
+        return [b for b in squad.load(Path(root) if root else Path.cwd()) if squad.stalled(b)]
+    except Exception:  # noqa: BLE001 数を足すだけ。相手のスキルが古い・壊れているときは、足さずに進める
+        return []
+
+
 def start_line(root=None) -> str:
-    """セッションの始めに出す 1 行。直していない致命的か重いがあるときだけ。"""
+    """セッションの始めに出す 1 行。直していない致命的か重いがあるときと、担当が止まっている節があるとき。"""
     rows = _bf.ledger_bugs(root)
     if not rows:
         return ""
@@ -89,6 +104,9 @@ def start_line(root=None) -> str:
         parts.append(f"修正版の確認待ちが {len(wait)} 件（{_bf.short(wait[0])}）。聞かずに PR・マージ・Release とタグまで出す")
     if heavy:
         parts.append(f"重いバグが {len(heavy)} 件（{_bf.short(heavy[0])}）。今日の開発の最初に直す")
+    late = stuck(root)
+    if late:
+        parts.append(f"担当が止まっている物が {len(late)} 件（{late[0]['id']}）。squad.py --prompts で立て直す")
     return ("バグの帳簿: " + "。".join(parts) + "（bug-first）") if parts else ""
 
 

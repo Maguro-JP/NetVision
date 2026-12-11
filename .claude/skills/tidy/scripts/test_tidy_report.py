@@ -35,6 +35,28 @@ class TidyReport(unittest.TestCase):
             self.assertIn("`empty`", r.stdout)
             self.assertIn("リモートブランチ", r.stdout)
 
+    def test_lists_junk_and_big_files_with_japanese_names(self):
+        # git は、日本語などの名前に引用符を付けて出す。そのまま読むと、名前の終わりが合わず、大きさも取れずに、片付ける物の一覧から黙って抜ける
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
+            g("init", "-q", "-b", "main")
+            (repo / "記録.log").write_text("x", encoding="utf-8")
+            (repo / "大きい.bin").write_bytes(b"0" * (5 * 1024 * 1024 + 1))
+            try:  # UTF-8 でない名前が 1 つあっても、そこで落ちずに、ほかのファイルを見る
+                with open(os.path.join(os.fsencode(tmp), b"bad\xff.txt"), "wb") as f:
+                    f.write(b"x")
+            except (OSError, ValueError):
+                pass  # この環境では、その名前のファイルを作れない
+            g("add", "-A")
+            g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "a")
+            with tempfile.TemporaryDirectory() as bin_dir:
+                (Path(bin_dir) / "git").symlink_to(shutil.which("git"))
+                r = subprocess.run([sys.executable, "-I", str(SCRIPT)], cwd=str(repo), capture_output=True, text=True, env=dict(os.environ, PATH=bin_dir))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("- 余計なファイル（キャッシュ、OS のごみ、ログ）: `記録.log`", r.stdout)
+            self.assertIn("- 大きなファイル（5MB 超）: `大きい.bin`", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

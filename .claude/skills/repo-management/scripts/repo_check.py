@@ -8,7 +8,7 @@
 バグやクラッシュ・不具合や脆弱性・情報の扱いや漏洩（code-check の 3 本）。
 
 使い方: repo_check.py [root] [--md OUT] [--json]
-  検査のスクリプトは <root>/.claude/skills/ を先に見て、無ければ $CIEL_ROOT/.claude/skills/（既定 /home/user/Ciel）を使う
+  検査のスクリプトは <root>/.claude/skills/ を先に見て、無ければ $CIEL_ROOT/.claude/skills/（既定はこのスクリプトを置いた clone）を使う
 終了コード: 鍵の段が NG（秘密情報を検出）か、code-check の 3 段に重大があるときだけ 1
 """
 
@@ -21,7 +21,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-CIEL = Path(os.environ.get("CIEL_ROOT", "/home/user/Ciel"))
+CIEL = Path(os.environ["CIEL_ROOT"]) if os.environ.get("CIEL_ROOT") else Path(__file__).resolve().parents[4]
 JST = timezone(timedelta(hours=9))
 JUNK = re.compile(r"(^|/)(__pycache__|\.DS_Store|Thumbs\.db|\.pytest_cache|\.mypy_cache|node_modules)(/|$)|\.(pyc|pyo|orig|rej|log|tmp|swp)$")
 
@@ -36,7 +36,8 @@ def script(root: Path, rel: str):
 
 def run(cmd, cwd, timeout=300):
     try:
-        r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
+        # errors="replace": -z で受けた一覧に UTF-8 でない名前が 1 つあっても、一覧の全部を失わずに、ほかのファイルを見る
+        r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, errors="replace", timeout=timeout)
         return r.returncode, (r.stdout + r.stderr).strip()
     except subprocess.TimeoutExpired:
         return 124, "timeout"
@@ -200,7 +201,8 @@ def stage_vuln(root):
 
 def stage_tidy(root):
     stage = "整理整頓（tidy）"
-    files = git(root, "ls-files").splitlines()
+    # -z で受ける。日本語などの名前に git が引用符を付けて出し、名前の終わりが合わずに、余計なファイルと .py が黙って抜けるため
+    files = [f for f in git(root, "ls-files", "-z").split("\0") if f]
     junk = [f for f in files if JUNK.search(f)]
     gi = (root / ".gitignore").read_text(encoding="utf-8", errors="replace") if (root / ".gitignore").is_file() else ""
     want = []

@@ -52,6 +52,14 @@ class Judge(unittest.TestCase):
         self.assertIn("#7", drop["done/squashed"])
         self.assertEqual(list(keep), ["work/other"])
 
+    def test_handoff_talk_branch_is_kept_even_when_it_looks_finished(self):
+        # 引き継ぎと会話の専用のブランチは、PR がマージ済みに見えても、main に含まれて見えても消さない（消すと、連絡と引き継ぎが全部消える）
+        keep, drop, asked = judge(["claude/handoff-talk", "done/contained"], contained=["claude/handoff-talk", "done/contained"],
+                                  prs={"claude/handoff-talk": [MERGED]})
+        self.assertEqual(list(keep), ["claude/handoff-talk"])
+        self.assertEqual(list(drop), ["done/contained"])
+        self.assertEqual(asked, [])
+
 
 if __name__ == "__main__":
     unittest.main()

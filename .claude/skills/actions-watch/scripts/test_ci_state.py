@@ -71,6 +71,47 @@ class State(unittest.TestCase):
         p = write([user("go"), user(event("check_suite.completed")), assistant("", [("Bash", {"command": "git push origin x"})])])
         self.assertTrue(ci_state.latest(ci_state.read(p), 12)["stale"])
 
+    def test_a_repository_whose_name_only_starts_the_same_is_another_repository(self):
+        # B-065: リポジトリの照合が前方一致で、Owner/Repo-web の通知を、Owner/Repo の同じ番号の PR の通知として読んでいた
+        p = write([user("go"), user(event("check_suite.completed", pr="Owner/Repo-web#12"))])
+        st = ci_state.read(p)
+        self.assertEqual(ci_state.latest(st, 12, "Owner/Repo"), {})
+        self.assertEqual(ci_state.latest(st, 12, "Owner/Repo-web")["status"], "通った")
+        # 大文字と小文字の違いは、同じリポジトリとして読む（GitHub は区別しない）
+        self.assertEqual(ci_state.latest(st, 12, "owner/REPO-web")["status"], "通った")
+        # リポジトリを言わない呼び出し（番号だけ）は、これまでどおり番号で見る
+        self.assertEqual(ci_state.latest(st, 12)["status"], "通った")
+
+    def test_a_call_on_another_repository_is_not_a_push_to_this_pr(self):
+        # B-065: 通知のあとの push の判定がリポジトリを見ず、別のリポジトリの同じ番号の PR への呼び出しで、通った通知を古いと読んでいた
+        def after_event(inp):
+            call = ("mcp__github__update_pull_request_branch", inp)
+            tid = assistant("", [call])["message"]["content"][0]["id"]
+            return ci_state.read(write([user("go"), user(event("check_suite.completed")), assistant("", [call]), tool_result(tid, "ok")]))
+
+        st = after_event({"owner": "Other", "repo": "Lib", "pullNumber": 12})
+        self.assertFalse(ci_state.latest(st, 12, "Owner/Repo")["stale"])
+        self.assertFalse(ci_state.latest(st, 12)["stale"])
+        # 同じリポジトリへの呼び出しは、大文字と小文字が違っても古い
+        self.assertTrue(ci_state.latest(after_event({"owner": "owner", "repo": "repo", "pullNumber": 12}), 12, "Owner/Repo")["stale"])
+        # リポジトリの分からない呼び出し（owner と repo の無い物）は、これまでどおり番号で数える
+        self.assertTrue(ci_state.latest(after_event({"pullNumber": 12}), 12, "Owner/Repo")["stale"])
+
+    def test_a_branch_push_without_a_pr_number_is_a_push_after_the_event(self):
+        # B-071: push_files と create_or_update_file はブランチに push するので PR の番号を持たず、通知のあとの push に数えられていなかった
+        def stale_after(name, inp):
+            call = (name, inp)
+            tid = assistant("", [call])["message"]["content"][0]["id"]
+            p = write([user("go"), user(event("check_suite.completed")), assistant("", [call]), tool_result(tid, "ok")])
+            return ci_state.latest(ci_state.read(p), 12, "Owner/Repo")["stale"]
+
+        self.assertTrue(stale_after("mcp__github__push_files", {"owner": "Owner", "repo": "Repo", "branch": "fix"}))
+        self.assertTrue(stale_after("mcp__github__create_or_update_file", {"owner": "owner", "repo": "repo", "branch": "fix", "path": "a.txt"}))
+        # 別のリポジトリのブランチへの push は、この PR への push ではない
+        self.assertFalse(stale_after("mcp__github__push_files", {"owner": "Other", "repo": "Lib", "branch": "fix"}))
+        # PR の作成は push ではないので、番号が無くても数えない（これまでどおり）
+        self.assertFalse(stale_after("mcp__github__create_pull_request", {"owner": "Owner", "repo": "Repo", "head": "other"}))
+
     def test_event_without_sha_does_not_swallow_the_next_one(self):
         ready = ('<wake reason="external-event"><event source="github" kind="pull_request.ready_for_review" from="system" trust="relay">\n'
                  '<!-- The PR was marked ready for review. -->\n{"actor":"someone","pr":"Owner/Repo#12"}\n</event></wake>')
@@ -172,6 +213,15 @@ class Gate(unittest.TestCase):
         code, out = self.stop([user(event("check_suite.completed")), assistant("✅ Actions: PR #12 は通りました。\n❓ Repo: PR #12 をマージしてよいですか。")])
         self.assertEqual(code, 0, out)
 
+    def test_merge_question_naming_the_repository_needs_that_repositorys_event(self):
+        # B-065: マージの ❓ にリポジトリを書いていても番号だけで照合し、別のリポジトリの同じ番号の PR の通知で通していた
+        done = user(event("check_suite.completed", pr="Owner/Repo-web#12"))
+        code, out = self.stop([done, assistant("✅ Actions: Owner/Repo-web#12 は通りました。\n❓ Owner/Repo#12 をマージしてよいですか。")])
+        self.assertEqual(code, 2, out)
+        self.assertIn("通知がまだ無い", out)
+        code, out = self.stop([done, assistant("✅ Actions: Owner/Repo-web#12 は通りました。\n❓ owner/repo-web#12 をマージしてよいですか。")])
+        self.assertEqual(code, 0, out)
+
     def test_merge_question_after_push_is_blocked(self):
         code, out = self.stop([user(event("check_suite.completed")), user("直して"), assistant("直しました", [("Bash", {"command": "git push origin fix"})]),
                                assistant("✅ Actions: 通った\n❓ Repo: PR #12 をマージしてよいですか。")])
@@ -221,6 +271,28 @@ class MergeGate(unittest.TestCase):
         push = ("Bash", {"command": "git push origin x"})
         code, out = self.pre([user(event("check_suite.completed")), user("お願い"), assistant("", [push]), assistant("", [merge])])
         self.assertEqual(code, 2)  # 通知のあとの push は、これまでどおり止める
+        self.assertIn("通知のあとに push している", out)
+
+    def test_event_of_another_repository_does_not_pass_the_merge(self):
+        # B-065: 名前の頭が同じ別のリポジトリ（Owner/Repo-web）の通った通知で、Owner/Repo の PR のマージを通していた
+        code, out = self.pre([user(event("check_suite.completed", pr="Owner/Repo-web#12")), user("お願い")])
+        self.assertEqual(code, 2, out)
+        self.assertIn("通知がまだ無い", out)
+        # 大文字と小文字が違うだけの通知は、同じリポジトリの通知として通す
+        code, out = self.pre([user(event("check_suite.completed", pr="owner/repo#12")), user("お願い")])
+        self.assertEqual(code, 0, out)
+        # 別のリポジトリの同じ番号の PR をマージしたあとでも、この PR の通った通知は古くならない
+        other = ("mcp__github__merge_pull_request", {"owner": "Other", "repo": "Lib", "pullNumber": 12})
+        tid = assistant("", [other])["message"]["content"][0]["id"]
+        code, out = self.pre([user(event("check_suite.completed")), user("お願い"), assistant("", [other]), tool_result(tid, '{"merged": true}')])
+        self.assertEqual(code, 0, out)
+
+    def test_push_files_after_the_event_blocks_the_merge(self):
+        # B-071: 通った通知のあとに push_files で中身を変えても、マージの前のフックが通していた
+        push = ("mcp__github__push_files", {"owner": "Owner", "repo": "Repo", "branch": "fix"})
+        tid = assistant("", [push])["message"]["content"][0]["id"]
+        code, out = self.pre([user(event("check_suite.completed")), user("お願い"), assistant("", [push]), tool_result(tid, "ok")])
+        self.assertEqual(code, 2, out)
         self.assertIn("通知のあとに push している", out)
 
 
@@ -281,6 +353,16 @@ class NoActions(unittest.TestCase):
         # 読んだあとに落ちた通知が来ていれば、読んだ結果は古い
         late = [user("マージして"), bash("toolu_r", RUNS.format(sha=SHA)), tool_result("toolu_r", NONE), user(event("check_suite.completed", "failure"))]
         self.assertEqual(self.pre(late)[0], 2)
+
+    def test_a_merge_on_another_repository_does_not_age_the_head_read_here(self):
+        # B-065: PR の head を読んだあとの push の判定がリポジトリを見ず、別のリポジトリの同じ番号の PR のマージで、読んだ head を古いと読んでいた
+        head = [user("マージして"), bash("toolu_h", "gh api repos/Owner/Repo/pulls/12 --jq .head.sha"), tool_result("toolu_h", SHA + "\n")]
+        read_runs = [bash("toolu_r", RUNS.format(sha=SHA)), tool_result("toolu_r", NONE)]
+        other = [bash("toolu_o", "gh api -X PUT repos/Other/Lib/pulls/12/merge"), tool_result("toolu_o", '{"merged":true}')]
+        self.assertEqual(self.pre(head + other + read_runs, MERGE)[0], 0)
+        # 同じリポジトリの同じ PR への、結果の出たマージのあとは、これまでどおり古い
+        same = [bash("toolu_o", MERGE), tool_result("toolu_o", '{"merged":true}')]
+        self.assertEqual(self.pre(head + same + read_runs, MERGE)[0], 2)
 
 
 class Prompt(unittest.TestCase):

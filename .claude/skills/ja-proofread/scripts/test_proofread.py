@@ -101,5 +101,76 @@ class Fixture(unittest.TestCase):
         self.assertIn("文体の混在", out)
 
 
+class GitNames(unittest.TestCase):
+    """git の差分と一覧から名前を読む所。git は、日本語や引用符のある名前に引用符を付け、空白のある名前の後ろにタブを付けて出す。
+    そのまま読むと、その文書は検査から黙って抜けるか、直前のファイルの名前で出る。"""
+
+    def found_under_their_own_names(self, names):
+        with tempfile.TemporaryDirectory() as t:
+            git = lambda *a: subprocess.run(["git", "-C", t, *a], capture_output=True, text=True, check=True)
+            git("init", "-q", "-b", "main")
+            Path(t, "plain.md").write_text("正しい文です。\n", encoding="utf-8")
+            git("add", "-A")
+            git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "a")
+            for n in names:
+                try:
+                    Path(t, n).write_text("这は中国語の字が混ざった文です。\n", encoding="utf-8")
+                except OSError:
+                    self.skipTest(f"この環境では {n!r} という名前のファイルを作れない")
+            git("add", "-A")
+            for mode in (["--diff"], []):  # 差分と、追跡しているファイルの全部
+                with self.subTest(mode=mode):
+                    r = subprocess.run([sys.executable, "-I", str(PROOF), *mode, "--no-textlint", "--no-ai"], cwd=t, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn(f"重大 {len(names)} /", r.stdout)
+                    for n in names:
+                        self.assertIn(f" {n}:1  ", r.stdout)
+
+    def test_a_document_with_a_japanese_name_or_a_space_is_checked_under_its_own_name(self):
+        self.found_under_their_own_names(["メモ.md", "a b.md", "メモ 2.md"])
+
+    def test_a_document_with_a_quote_or_a_backslash_is_checked_under_its_own_name(self):
+        self.found_under_their_own_names(['q"uote.md', "back\\slash.md"])
+
+    def test_a_line_that_looks_like_a_name_line_and_git_settings_do_not_change_the_name(self):
+        # 足した行の中身が「++ b/…」で始まると、差分では名前の行（+++ b/…）と同じ形になる。行の頭だけで見分けると、続く行を
+        # 中身に書かれた名前の物として読み、文書でない名前なら黙って飛ばす。diff.noprefix などの設定があると、名前の前の字が
+        # 変わって、名前の行を 1 つも読めない
+        with tempfile.TemporaryDirectory() as t:
+            git = lambda *a: subprocess.run(["git", "-C", t, *a], capture_output=True, text=True, check=True)
+            git("init", "-q", "-b", "main")
+            Path(t, "plain.md").write_text("正しい文です。\n", encoding="utf-8")
+            git("add", "-A")
+            git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "a")
+            Path(t, "plain.md").write_text("正しい文です。\n++ b/other.py\n这は中国語の字が混ざった文です。\n", encoding="utf-8")
+            for conf in (None, "diff.noprefix", "diff.mnemonicPrefix"):
+                with self.subTest(conf=conf):
+                    if conf:
+                        git("config", conf, "true")
+                    r = subprocess.run([sys.executable, "-I", str(PROOF), "--diff", "--no-textlint", "--no-ai"], cwd=t, capture_output=True, text=True)
+                    if conf:
+                        git("config", "--unset", conf)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn(" plain.md:3  ", r.stdout)
+                    self.assertIn("重大 1 /", r.stdout)
+
+    def test_a_form_feed_or_cr_inside_an_added_line_does_not_hide_the_rest_of_the_line(self):
+        # 足した行の中の改ページ（FF）や CR で行を分けると、その後ろが別の行になり、行の番号がずれ、
+        # 後ろにある重大の形が元の行の物として出ない。行は LF だけで分ける
+        with tempfile.TemporaryDirectory() as t:
+            git = lambda *a: subprocess.run(["git", "-C", t, *a], capture_output=True, text=True, check=True)
+            git("init", "-q", "-b", "main")
+            Path(t, "plain.md").write_text("正しい文です。\n", encoding="utf-8")
+            git("add", "-A")
+            git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "a")
+            for sep in ("\x0c", "\r", "\x1c", "\u2028"):
+                with self.subTest(sep=repr(sep)):
+                    Path(t, "plain.md").write_bytes(("正しい文です。\n前の文です。" + sep + "这は中国語の字が混ざった文です。\n").encode("utf-8"))
+                    r = subprocess.run([sys.executable, "-I", str(PROOF), "--diff", "--no-textlint", "--no-ai"], cwd=t, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn(" plain.md:2  ", r.stdout)
+                    self.assertIn("重大 1 /", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

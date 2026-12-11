@@ -15,7 +15,7 @@
 表記: 開く漢字、送り仮名、ゆれ。まとめて数える。決まりは references/rules.md と、そのリポジトリの CLAUDE.md
 コードブロック、表の行、`コード`、URL は見ない。行末に `ja-proofread: ignore` があればその行も見ない。
 """
-import argparse, json, os, re, subprocess, sys, tempfile
+import argparse, json, locale, os, re, subprocess, sys, tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -324,16 +324,55 @@ def line_context(path):
     return ctx
 
 
+C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
+
+
+def added_path(line):
+    """差分の「+++ b/名前」の行から、ファイルの名前を返す。その行でなければ None。
+
+    git は、日本語・引用符・バックスラッシュのある名前を "b/\\343\\203\\241.md" の形（C の書き方、バイトは 8 進）で出し、
+    空白のある名前の後ろにはタブを付ける。そのまま読むと、その文書は検査から黙って抜けるか、直前のファイルの名前で
+    出るので、元の名前に戻す（secret-leak-check の scan.py と同じ読み方）。
+    """
+    if line.endswith("\t"):
+        line = line[:-1]
+    if line.startswith("+++ b/"):
+        return line[6:]
+    if line.startswith('+++ "b/') and line.endswith('"'):
+        raw = re.sub(rb"\\([0-7]{3}|.)",
+                     lambda m: bytes([int(m.group(1), 8)]) if len(m.group(1)) == 3
+                     else C_ESCAPES.get(m.group(1), m.group(1)),
+                     line[7:-1].encode("utf-8", "replace"))
+        return raw.decode("utf-8", "replace")
+    return None
+
+
+# 差分の形は git の設定で変わる。色の記号、外の diff、名前の前の字（diff.noprefix、diff.mnemonicPrefix）を、
+# 設定に関わらず同じ形にそろえる。そろえないと、設定のある人の手元でだけ、名前の行を読めなくなる
+DIFF_FORMAT = ["--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]
+
+
 def iter_diff(rng):
-    out = run(["git", "diff", "--unified=0"] + ([rng] if rng else ["HEAD"]))
-    docs, path, ln = defaultdict(list), "?", 0
-    for line in out.splitlines():
-        if line.startswith("+++ b/"):
-            path = line[6:]
+    """差分から、文書ごとの足した行を {名前: [(行の番号, 中身)]} で返す。
+
+    名前の行（+++ b/名前）は、ファイルごとの見出し（diff --）から最初の @@ までにだけ出る。@@ のあとの「+」で始まる行は、
+    「+++」で始まっていても足した行の中身。行の頭だけで見分けると、「++ b/…」で始まる中身を名前の行と読み、続く行を
+    中身に書かれた名前の物として読んでしまう（secret-leak-check の scan.py、content-audit の audit.py と同じ見分け方）。
+    """
+    out = subprocess.run(["git", "diff", *DIFF_FORMAT] + ([rng] if rng else ["HEAD"]), capture_output=True).stdout
+    docs, path, ln, in_hunk = defaultdict(list), "?", 0, False
+    # 行は改行（LF）だけで分ける。splitlines() や text=True は、中身にある改ページや CR でも行を分け、
+    # その後ろを「+」の無い別の行として読み捨てる（secret-leak-check の scan.py と同じ読み方）
+    for line in out.decode(locale.getpreferredencoding(False), "replace").split("\n"):
+        if line.startswith("diff --"):
+            in_hunk = False
         elif line.startswith("@@"):
             m = re.search(r"\+(\d+)", line)
-            ln = int(m.group(1)) if m else 0
-        elif line.startswith("+") and not line.startswith("+++"):
+            ln, in_hunk = (int(m.group(1)) if m else 0), True
+        elif not in_hunk:
+            if (p := added_path(line)) is not None:
+                path = p
+        elif line.startswith("+"):
             if Path(path).suffix.lower() in PROSE_SUFFIX or path in ("CLAUDE.md",):
                 docs[path].append((ln, line[1:]))
             ln += 1
@@ -375,7 +414,8 @@ def main():
                 p.line(URL.sub(" ", CODE_SPAN.sub(" ", text)), f"{path}:{ln}", measure=kind != "front")
         label = f"差分 {a.diff or 'HEAD'}"
     else:
-        files = a.files or [f for f in run(["git", "ls-files"]).splitlines() if Path(f).suffix.lower() in PROSE_SUFFIX]
+        # -z で受ける。日本語などの名前に git が引用符を付けて出し、その名前では拡張子も合わず、開けなくなるため
+        files = a.files or [f for f in run(["git", "ls-files", "-z"]).split("\0") if Path(f).suffix.lower() in PROSE_SUFFIX]
         for f in files:
             try:
                 p.document(f, Path(f).read_text(errors="replace"))

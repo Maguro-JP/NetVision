@@ -32,6 +32,8 @@ squash マージは作業ブランチを残す。自律開発は毎日ブラン�
 そのときは、手元の端末で貼って実行できる `git push origin --delete ...` の1行を出すので、
 それをユーザーに渡す。手元の端末（CLI やデスクトップ）のセッションなら `--apply` で消える。
 
+引き継ぎと会話の専用のブランチ（`claude/handoff-talk`。handoff-talk）は、PR も無く main ともつながらないまま、ずっと使う。`tidy.py` は消す対象にしない。手でも消さない。
+
 リポジトリの「マージ後にブランチを自動で消す」（Settings → General → Automatically delete head branches）を
 有効にすると、以後は溜まらない。設定はユーザーが GitHub の画面で行う。
 

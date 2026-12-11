@@ -107,6 +107,10 @@ class EveryEvent(unittest.TestCase):
                     if sync._command_exists(h["command"], Path(tmp)) and (ev, g.get("matcher"), h["command"]) not in have]
             self.assertEqual(lost, [])
             self.assertIn("PreToolUse", got)
+            # ほかの AI のツール向けの置き場と入口も入る（.agents/skills のリンクと、AGENTS.md のスキルの節）
+            self.assertTrue((Path(tmp) / ".agents" / "skills" / "work-style").is_symlink())
+            self.assertIn("name: work-style", (Path(tmp) / ".agents/skills/work-style/SKILL.md").read_text(encoding="utf-8"))
+            self.assertIn("ciel-skills:start", (Path(tmp) / "AGENTS.md").read_text(encoding="utf-8"))
 
 
 class TemplateHooks(unittest.TestCase):

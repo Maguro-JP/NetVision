@@ -196,28 +196,60 @@ def read(path: str) -> dict:
     return {"events": events, "acts": acts, "users": users, "texts": texts, "reads": reads}
 
 
-def pushed_after(state: dict, line: int, pr_number: int) -> bool:
-    """その行より後ろに、その PR への push か作成があるか。どの PR か分からない Bash の push も数える。"""
+def same_pr(pr: str, pr_number: int, repo: str = "") -> bool:
+    """記録の中の PR（Owner/Repo#N）が、その番号の、そのリポジトリの PR か。
+
+    リポジトリは名前の全体で比べる。前方一致で比べると、名前の頭が同じ別のリポジトリ（Owner/Repo と Owner/Repo-web）の通知を、
+    この PR の物として読み、通っていない PR のマージを通してしまう。大文字と小文字は、GitHub が区別しないので区別しない。
+    リポジトリを言わない呼び出しと、リポジトリの分からない記録（owner か repo の無い呼び出し）は、番号だけで比べる。
+    """
+    name, _, number = pr.rpartition("#")
+    return number == str(pr_number) and same_repo(name, repo)
+
+
+def same_repo(name: str, repo: str) -> bool:
+    """記録の中のリポジトリ（Owner/Repo）が、そのリポジトリか。どちらかが分からないときは、同じとして読む。"""
+    owner, _, project = name.partition("/")
+    if not repo or not owner or not project:
+        return True
+    return name.lower() == repo.lower()
+
+
+# ブランチに push するツール。PR の番号を持たないので、番号では、どの PR への push かを決められない
+BRANCH_PUSH_TOOLS = ("push_files", "create_or_update_file")
+
+
+def branch_push(a: dict, repo: str) -> bool:
+    """PR の番号の無い、そのリポジトリのブランチへの push か。どの PR か分からない Bash の push と同じに、push として数える。
+    数えないと、通った通知のあとに中身を変えても、通知が古いと分からない。"""
+    name, _, number = a["pr"].rpartition("#")
+    return not number and any(t in a["tool"] for t in BRANCH_PUSH_TOOLS) and same_repo(name, repo)
+
+
+def pushed_after(state: dict, line: int, pr_number: int, repo: str = "") -> bool:
+    """その行より後ろに、その PR への push か作成があるか。どの PR か分からない Bash の push と、番号の無いブランチへの push も数える。
+    別のリポジトリの同じ番号の PR への呼び出しは、この PR への push ではないので数えない。"""
     def after(a: dict) -> bool:
         if a["line"] <= line:
             return False
-        same = a["pr"].endswith(f"#{pr_number}")
+        same = same_pr(a["pr"], pr_number, repo)
         if same and "merge_pull_request" in a["tool"] and not a.get("done"):
             # この PR への、結果がまだ無いマージの呼び出し。マージの前のフックが判定している最中の呼び出し自身が、記録に入っていることがある。
             # まだ何も起きていないので、通知のあとの push に数えない（数えると、通った PR のマージが 1 回止まり、同じ呼び出しの 2 回目で通る）
             return False
-        return same or a["tool"] == "Bash"
+        return same or a["tool"] == "Bash" or branch_push(a, repo)
 
     return any(after(a) for a in state["acts"])
 
 
 def latest(state: dict, pr_number: int, repo: str = "") -> dict:
     """その PR の最後の通知と、その後に push や作成があったか。無ければ空。"""
-    evs = [e for e in state["events"] if e["pr"].endswith(f"#{pr_number}") and (not repo or e["pr"].lower().startswith(repo.lower()))]
+    evs = [e for e in state["events"] if same_pr(e["pr"], pr_number, repo)]
     if not evs:
         return {}
     last = evs[-1]
-    return {**last, "stale": pushed_after(state, last["line"], pr_number)}
+    # push の相手は、通知に書いてあるリポジトリで比べる（呼び出しがリポジトリを言わなくても、通知には必ずある）
+    return {**last, "stale": pushed_after(state, last["line"], pr_number, last["pr"].rpartition("#")[0])}
 
 
 NO_ACTIONS_MARKS = "❔❓?🔵✅❕"
@@ -292,7 +324,7 @@ def checks_clear(state: dict, pr_number: int, repo: str, sha: str = "") -> bool:
     last = runs[-1]
     if any(e["line"] > last["line"] and e["pr"].lower() == f"{key}#{pr_number}" for e in state["events"]):
         return False
-    if since is not None and pushed_after(state, min(since, last["line"]), pr_number):
+    if since is not None and pushed_after(state, min(since, last["line"]), pr_number, repo):
         return False
     return runs_clear(last["text"], last["jq"])
 

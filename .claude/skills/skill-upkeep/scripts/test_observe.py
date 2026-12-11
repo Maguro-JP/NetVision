@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from observe import heads, observe  # noqa: E402
+from observe import heads, observe, observe_talk, talk_store  # noqa: E402
 
 
 def g(repo, *a):
@@ -45,6 +45,37 @@ class Observe(unittest.TestCase):
             self.assertEqual(o["lessons_extra"], ["2026-10-02 この repo だけの題"])
             self.assertEqual(o["pending_open"], 1)
             self.assertEqual(heads("## a\n## b\n"), ["a", "b"])
+
+
+class Talk(unittest.TestCase):
+    def test_collects_messages_to_the_distributor_and_rejects_from_handoffs(self):
+        # 配った先の専用のブランチから、配る側宛ての連絡（返事待ちの数）と、引き継ぎにある差し戻しの数を拾う
+        import os
+        st = talk_store()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            repo = make_repo(root, "a", "# 失敗の記録\n", "# 判断待ち\n", ["plain"])
+            self.assertIsNone(observe_talk(repo, "2000-01-01"))  # 専用のブランチが無いリポジトリ
+            old = dict(os.environ)
+            os.environ["HANDOFF_TALK_STATE"] = str(root / "state")
+            try:
+                now = int(st.now())
+                files = {
+                    "talk/2026-12/q.md": st.render({"id": "q1", "from": "aaaaaa", "to": "Ciel", "kind": "質問", "subject": "フックが入っていない", "ts": now}, "x"),
+                    "talk/2026-12/n.md": st.render({"id": "n1", "from": "aaaaaa", "to": "skill-upkeep", "kind": "知らせ", "subject": "配布を取り込んだ", "ts": now}, "x"),
+                    "talk/2026-12/o.md": st.render({"id": "o1", "from": "aaaaaa", "to": "all", "kind": "質問", "subject": "ほかの宛先", "ts": now}, "x"),
+                    "handoff/aaaaaa.md": st.render({"name": "aaaaaa", "state": "引き継ぎ待ち", "ts": now},
+                                                   "## 残っている物\n- この 7 日にフックに差し戻された数: 5（do_gate.py 3、guess_gate.py 2）"),
+                }
+                self.assertTrue(st.publish(repo, files, "m")[1])
+                t = observe_talk(repo, "2000-01-01", "Ciel")
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+            self.assertEqual(t["to_ciel"], 2)
+            self.assertEqual(t["waiting"], [("q1", "質問", "フックが入っていない")])
+            self.assertEqual((t["handoffs"], t["handoffs_waiting"]), (1, 1))
+            self.assertEqual((t["rejects"], t["rejects_by"]), (5, {"do_gate.py": 3, "guess_gate.py": 2}))
 
 
 class Similar(unittest.TestCase):
