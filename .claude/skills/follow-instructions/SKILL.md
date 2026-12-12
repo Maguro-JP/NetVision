@@ -137,7 +137,7 @@ AI が自分の権限を広げると、その先で人に反抗する道にな�
 
 `scripts/rejects.py` が、どのフックが何回差し戻したかを数える。配った先でフックが実際に差し戻しているかは、フックごとの記録を 1 本ずつ読まないと
 分からなかった。フックの起動役（`.claude/hooks/run.sh`）が、フックが終了コード 2 で終わるたびに、`~/.claude/state/gates/rejects.jsonl` に
-1 行 `{"t": <UNIX 秒>, "hook": "<スクリプトのファイル名>"}` を足す（会話の文は書かない。`CLAUDE_GATES_STATE` で置き場を変えられる。30 日より古い行は書くときに捨てる。日数は私の推測）。
+1 行 `{"t": <UNIX 秒>, "hook": "<スクリプトのファイル名>", "why": "<フックの文の始まり>"}` を足す（why は、何を間違えて差し戻されたか。`lessons` の recall.py が、次の返答の前に出す。会話の文は書かない。`CLAUDE_GATES_STATE` で置き場を変えられる。30 日より古い行は書くときに捨てる。日数は私の推測）。
 
 ```bash
 python3 .claude/skills/follow-instructions/scripts/rejects.py            # この 7 日の数を、多い順に 1 行ずつ

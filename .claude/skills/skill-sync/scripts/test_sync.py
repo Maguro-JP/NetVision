@@ -304,6 +304,8 @@ class Launcher(unittest.TestCase):
     def run_from(self, cwd, *args, project=None):
         env = dict(os.environ)
         env["CLAUDE_PROJECT_DIR"] = str(project or ROOT)
+        # 差し戻しの記録を、試験の場所に書かせる。渡さないと、起動役が本物の記録（~/.claude/state/gates）に、試験の行を足す
+        env["CLAUDE_GATES_STATE"] = str(Path(cwd) / "gates")
         return subprocess.run([str(ROOT / ".claude/hooks/run.sh"), *args], cwd=cwd, input="{}", capture_output=True, text=True, env=env, timeout=30)
 
     def test_runs_from_another_directory(self):
@@ -329,6 +331,8 @@ class Launcher(unittest.TestCase):
             (proj / ".claude" / "stop.py").write_text("import sys\nprint('x', file=sys.stderr)\nsys.exit(2)\n", encoding="utf-8")
             r = self.run_from(d, ".claude/stop.py", project=proj)
             self.assertEqual(r.returncode, 2)  # 止める判定はそのまま伝える
+            log = (proj / "gates" / "rejects.jsonl").read_text(encoding="utf-8")
+            self.assertIn('"hook": "stop.py"', log)  # 差し戻しの記録は、渡した置き場に書く（本物の記録を汚さない）
 
 
 if __name__ == "__main__":

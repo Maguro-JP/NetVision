@@ -14,13 +14,13 @@ sys.path.insert(0, str(HERE.parent / "hooks"))
 from emotion import classify, previous_prompts, repeated  # noqa: E402
 
 HOOK = HERE.parent / "hooks" / "emotion.py"
+SCRATCH = tempfile.TemporaryDirectory(prefix="user-emotion-tests-")  # 状態を渡さない試験の、1 回ごとの空の置き場（終わると消える）
 
 
 def run(prompt, transcript=None, state=None, off=False):
     env = dict(os.environ)
     env.pop("USER_EMOTION_OFF", None)
-    if state:
-        env["USER_EMOTION_STATE"] = state
+    env["USER_EMOTION_STATE"] = state or tempfile.mkdtemp(prefix="user-emotion-test-", dir=SCRATCH.name)  # 本物の ~/.claude/state を読み書きしない
     if off:
         env["USER_EMOTION_OFF"] = "1"
     d = {"prompt": prompt, "session_id": "s"}

@@ -118,12 +118,24 @@ class Hooks(unittest.TestCase):
 
     def test_notice_or_peer_report_does_not_split_the_turn(self):
         # 通知や届いた報告は人の一言ではない。その前の自分の文も、このターンとして検査する
-        for notice in (user("<task-notification>終わりました</task-notification>"),
-                       dict(user("担当の報告です"), origin={"kind": "peer"}),
-                       dict(user("通知"), isMeta=True)):
-            code, err = self.run_check([user("直して"), assistant("★ 済み: プルリクを出しました。"), notice, assistant("★ 続けます。")])
+        for n, notice in enumerate((user("<task-notification>終わりました</task-notification>"),
+                                    dict(user("担当の報告です"), origin={"kind": "peer"}),
+                                    dict(user("通知"), isMeta=True))):
+            # 文は回ごとに変える（1 回差し戻した文は、もう一度差し戻さないので）
+            code, err = self.run_check([user("直して"), assistant(f"★ 済み: プルリクを {n + 1} 本出しました。"), notice, assistant("★ 続けます。")])
             self.assertEqual(code, 2, notice)
             self.assertIn("「プルリク」→「PR」", err)
+
+    def test_a_text_that_was_reported_once_is_not_reported_again(self):
+        # 差し戻した文は、同じターンのあとの Stop で、もう一度差し戻さない（通知に起こされるたびに、同じ 1 行で止まり続けた）
+        rows = [user("直して"), assistant("★ 済み: プルリクを出しました。")]
+        self.assertEqual(self.run_check(rows)[0], 2)
+        rows += [assistant("★ 済み: PR を出しました。"), user("<task-notification>終わりました</task-notification>"), assistant("★ 続けます。")]
+        self.assertEqual(self.run_check(rows)[0], 0)
+        code, err = self.run_check(rows + [assistant("🔵 Routine を見ました。")])
+        self.assertEqual(code, 2)  # 新しい文の違う言い方は、差し戻す
+        self.assertIn("Routine", err)
+        self.assertNotIn("プルリク", err)
 
     def test_retry_and_off_pass(self):
         rows = [user("直して"), assistant("プルリク")]

@@ -86,6 +86,7 @@ class Fixture(unittest.TestCase):
             self.assertEqual(code, 1)
 
     def test_textlint_if_installed(self):
+        # test-doubt: ignore HOME（textlint は本物の置き場に入れる道具で、入っているときだけ、つながることを見る試験）
         import os
         d = Path(os.environ.get("CIEL_TEXTLINT_DIR") or Path.home() / ".cache/ciel-textlint")
         if not (d / "node_modules/.bin/textlint").exists():

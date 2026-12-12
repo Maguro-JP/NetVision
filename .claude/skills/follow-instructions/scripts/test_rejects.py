@@ -3,7 +3,8 @@
 
 起動役は全部のフックの手前にあるので、ここが壊れると全部のフックが止まる。確かめるのは 3 つ。
   1. 標準入力・標準出力・標準エラー・終了コード・引数が、差し戻しを記録しない前の形（フックに exec で替わる形）と同じに渡ること
-  2. 終了コード 2 のときだけ、決まった形の 1 行が足されること（書けないときも、フックの結果を変えないこと）
+  2. 終了コード 2 のときだけ、決まった形の 1 行が足されること（書けないときも、フックの結果を変えないこと）。
+     行には、フックの文の始まり（why）が入り、フックが引用した返答の文は入らないこと。一時のファイルを残さないこと
   3. 起動役が書いた行を、rejects.py がフックごとに数えられること（書く側と読む側が同じ形を見ていること）
 """
 
@@ -107,9 +108,33 @@ class RunSh(unittest.TestCase):
             self.run_sh("hooks/echo.py", code)
         self.run_sh("hooks/plain.sh", "文", "2")
         rows = self.rows()
-        self.assertEqual([r["hook"] for r in rows], ["echo.py", "echo.py", "plain.sh"])
-        self.assertTrue(all(set(r) == {"t", "hook"} and before <= r["t"] <= int(time.time()) for r in rows))
+        self.assertEqual([(r["hook"], r["why"]) for r in rows], [("echo.py", "err"), ("echo.py", "err"), ("plain.sh", "文")])
+        self.assertTrue(all(set(r) == {"t", "hook", "why"} and before <= r["t"] <= int(time.time()) for r in rows))
         self.assertNotIn("入力", self.log.read_text(encoding="utf-8"))  # 会話の文は書かない
+
+    def test_why_is_the_start_of_the_message_without_the_quoted_reply(self):
+        # 何を間違えて差し戻されたかを残す。フックが引用した返答の文と、件数や番号は残さない
+        gate = self.proj / "hooks" / "gate.py"
+        gate.write_text("import sys\nsys.stderr.write(sys.argv[1])\nsys.exit(2)\n", encoding="utf-8")
+        cases = [("経過の行がある（「🔵 引用した返答」）。ユーザーに見せる文字は成果物と答えだけ。\n2 行目", "経過の行がある"),
+                 ("文書（.md）を書いたのに、文を読んでいない。差分を読む", "文書を書いたのに、文を読んでいない"),
+                 ("担当の無い重いバグが 3 件ある（B-015）", "担当の無い重いバグが N 件ある"),
+                 ("ユーザーの語に直す: 「引用した返答」", "ユーザーの語に直す"),
+                 ("「引用した返答」は根拠が無い", "は根拠が無い"), ("閉じていない「引用した返答", "閉じていない"), ("", None)]
+        for said, _ in cases:
+            self.assertEqual(self.run_sh("hooks/gate.py", said)[::2], (2, said))  # 標準エラーは、そのまま返る
+        self.assertEqual([r.get("why") for r in self.rows()], [why for _, why in cases])
+        self.assertNotIn("引用した返答", self.log.read_text(encoding="utf-8"))
+
+    def test_no_temporary_file_is_left_and_a_missing_place_for_it_still_runs(self):
+        tmp = self.dir / "tmp"
+        tmp.mkdir()
+        for code in ("0", "2", "7"):
+            self.assertEqual(self.run_sh("hooks/echo.py", code, env=self.env(TMPDIR=str(tmp))), (int(code), "out:入力 1 行\n:", "err:7"))
+            self.assertEqual(list(tmp.iterdir()), [])
+        # 一時のファイルを作れないときは、直に返す。差し戻しは記録するが、why は付かない
+        self.assertEqual(self.run_sh("hooks/echo.py", "2", env=self.env(TMPDIR=str(self.dir / "none"))), (2, "out:入力 1 行\n:", "err:7"))
+        self.assertEqual([set(r) for r in self.rows()], [{"t", "hook", "why"}, {"t", "hook"}])
 
     def test_default_place_is_under_home(self):
         env = self.env(HOME=str(self.dir / "home"))

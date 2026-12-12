@@ -5,12 +5,15 @@
 指示だけでは直らなかったので、止まる直前に対応表（references/user-terms.md）と機械で突き合わせる。
 コード、引用、URL、パスの中は文章ではないので見ない（scripts/terms.py）。
 見つけた数は metrics.jsonl に残し、週の報告（skill-upkeep）が読む。
+1 回差し戻した文は、控え（told-<セッション>.json）に残して、あとの Stop でもう一度差し戻さない。
+通知や届いた報告はターンを区切らないので、控えが無いと、前に差し戻した 1 行で、通知に起こされるたびに止まり続ける。
 
 環境変数:
   USER_TERMS_OFF=1        止める
   USER_TERMS_STATE=dir    数の保持先（既定は ~/.claude/state/user-terms）
 """
 
+import hashlib
 import json
 import os
 import re
@@ -62,8 +65,37 @@ def this_turn_texts(path: str):
     return texts
 
 
+def state_root() -> Path:
+    return Path(os.environ.get("USER_TERMS_STATE") or Path.home() / ".claude" / "state" / "user-terms")
+
+
+def told_path(session_id: str) -> Path:
+    return state_root() / f"told-{re.sub(r'[^A-Za-z0-9_-]', '', session_id or '')[:40] or 'none'}.json"
+
+
+def digest(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def load_told(session_id: str) -> list:
+    """前に差し戻した文の控え。読めなければ空（控えが無いことで、検査を止めない）。"""
+    try:
+        d = json.loads(told_path(session_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [x for x in d if isinstance(x, str)] if isinstance(d, list) else []
+
+
+def save_told(session_id: str, told: list) -> None:
+    try:
+        state_root().mkdir(parents=True, exist_ok=True)
+        told_path(session_id).write_text(json.dumps(told[-300:]), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def record(session_id: str, row: dict) -> None:
-    root = Path(os.environ.get("USER_TERMS_STATE") or Path.home() / ".claude" / "state" / "user-terms")
+    root = state_root()
     try:
         root.mkdir(parents=True, exist_ok=True)
         row = {"ts": int(time.time()), "session": re.sub(r"[^A-Za-z0-9_-]", "", session_id or "")[:40], **row}
@@ -91,7 +123,11 @@ def main() -> int:
         return 0
     if not texts:
         return 0
-    hits = find("\n".join(texts), load_table())
+    table = load_table()
+    session = d.get("session_id", "")
+    told = load_told(session)
+    fresh = [t for t in texts if digest(t) not in told]  # 前に差し戻した文は、もう一度差し戻さない
+    hits = find("\n".join(fresh), table) if fresh else []
     pairs = []
     for _, v, u in hits:
         if (v, u) not in pairs:
@@ -99,6 +135,7 @@ def main() -> int:
     record(d.get("session_id", ""), {"hits": len(hits), "words": [v for v, _ in pairs][:20]})
     if not pairs:
         return 0
+    save_told(session, told + [digest(t) for t in fresh if find(t, table)])
     shown = "、".join(f"「{v}」→「{u}」" for v, u in pairs[:8])
     more = f" ほか {len(pairs) - 8} 個" if len(pairs) > 8 else ""
     print(f"ユーザーの語と違う言い方が {len(pairs)} 個ある: {shown}{more}。その行だけをユーザーの語で直し、前の行を出し直さない"

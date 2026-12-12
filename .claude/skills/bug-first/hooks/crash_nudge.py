@@ -205,7 +205,7 @@ def main() -> int:
         # 知らせた 1 件だけを覚える。同じターンの別のクラッシュは、もう一度出たときに知らせる
         st["said"] = (st["said"] + [key])[-100:]
         st["n"] += 1
-        say = f"クラッシュの出力（{hit[0]}: {hit[1][:60]}）。バグとして帳簿と Issue に残し、先に直す（bug-first の bugs.py --add が両方に書く）"
+        say = f"クラッシュの出力（{hit[0]}: {hit[1][:60]}）。落ちた試験なら、試験が設計に沿っているかを先に見て、間違っている側を直す。バグは帳簿と Issue に残し、先に直す（bug-first の bugs.py --add が両方に書く）"
         break
     _bf.save(sid, "crash", st)
     if say:
