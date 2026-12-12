@@ -144,6 +144,30 @@ def _clean(s: str) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip()
 
 
+REFS = 30  # 番号を見に行く、ほかのブランチの数（新しい順。私の推測）
+
+
+def taken(root: Path) -> list:
+    """ほかのブランチの帳簿で、もう使われている番号。同時に作業するほかの AI や人が、まだ main に入れていない節と、
+    同じ番号を取らないため（同じ番号の節が 2 つできると、Issue と帳簿の対応が崩れる）。
+    手元にある参照（前に取ったリモートのブランチと、手元のブランチ）だけを見る。取りに行かない。
+    限界: まだ push されていない、ほかの人や AI の節の番号は見えない。"""
+    def git(*args) -> str:
+        try:
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return r.stdout if r.returncode == 0 else ""
+
+    top = git("rev-parse", "--show-toplevel").strip()
+    if not top or os.path.realpath(top) != os.path.realpath(str(root)):
+        return []  # 帳簿の場所が、リポジトリの根ではない（外側のリポジトリのブランチを読まない）
+    nums = []
+    for ref in git("for-each-ref", "--sort=-committerdate", f"--count={REFS}", "--format=%(refname)", "refs/remotes", "refs/heads").split():
+        nums += [int(b["id"][2:]) for b in parse(git("show", f"{ref}:{FILE.as_posix()}"))]
+    return nums
+
+
 def add(root: Path, title: str, severity: str = "", repro: str = "", source: str = "", detail: str = "") -> dict:
     p = root / FILE
     if p.exists():
@@ -151,7 +175,7 @@ def add(root: Path, title: str, severity: str = "", repro: str = "", source: str
     else:
         text = TEMPLATE.read_text(encoding="utf-8") if TEMPLATE.is_file() else "# バグの帳簿\n"
     title = _clean(title)
-    nums = [int(b["id"][2:]) for b in parse(text)]
+    nums = [int(b["id"][2:]) for b in parse(text)] + taken(root)
     b = {"id": f"B-{(max(nums) + 1) if nums else 1:03d}", "title": title,
          "重さ": severity or judge(f"{title} {detail}"), "状態": "未修正", "見つけた日": now(), "知った所": _clean(source), "Issue": "",
          "症状": _clean(detail) or title, "再現の手順": _clean(repro), "直したコミット": "", "修正版": "", "直した日": ""}

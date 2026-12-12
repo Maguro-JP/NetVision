@@ -83,6 +83,17 @@ class AddAndSet(Base):
         ids = [bugs.add(self.root, f"不具合 {i}")["id"] for i in range(3)]
         self.assertEqual(ids, ["B-001", "B-002", "B-003"])
 
+    def test_id_skips_numbers_taken_on_other_branches(self):
+        # 同時に作業するほかの AI や人が、別のブランチで取った番号を、もう一度取らない
+        def g(*a):
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *a], check=True, capture_output=True)
+        g("init", "-q", "-b", "main")
+        self.assertEqual(bugs.add(self.root, "main の不具合")["id"], "B-001")
+        g("add", "-A"), g("commit", "-q", "-m", "1"), g("checkout", "-q", "-b", "other")
+        self.assertEqual([bugs.add(self.root, f"ほかのブランチの不具合 {i}")["id"] for i in range(3)], ["B-002", "B-003", "B-004"])
+        g("add", "-A"), g("commit", "-q", "-m", "2"), g("checkout", "-q", "main")
+        self.assertEqual(bugs.add(self.root, "main に戻って足した不具合")["id"], "B-005")  # main の帳簿には B-001 しか無い
+
     def test_explicit_severity_is_kept(self):
         self.assertEqual(bugs.add(self.root, "ボタンの文言が古い", severity="重い")["重さ"], "重い")
 
