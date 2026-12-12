@@ -142,6 +142,9 @@ def main() -> int:
     # no-fake の差分の検査（見せかけの形、握りつぶし、弱めた検査、消したテスト）。重大で NG。注意は、最後の行に数だけ出る
     if Path(".claude/skills/no-fake/scripts/fake_scan.py").exists():
         steps.append(("no-fake", f"{sys.executable} .claude/skills/no-fake/scripts/fake_scan.py . --diff {since}"))
+    # 変わった試験を疑う（何を確かめる試験かが書いてあるか、確かめる文があるか、本物の HOME や今の時刻に寄っていないか）。注意で、落とさない
+    if Path(".claude/skills/no-fake/scripts/tests_doubt.py").exists():
+        steps.append(("test-doubt", f"{sys.executable} .claude/skills/no-fake/scripts/tests_doubt.py . --diff {since}"))
     # 帳簿（docs/reports/bugs.md）で状態が確認待ちか修正済みに進んだ節に Issue の番号があるのに、コミットメッセージに Fixes #N が無いときの知らせ。
     # 注意で、落とさない。PR の本文に書く道もあり、PR を作る前のここからは本文が見えない
     if Path(".claude/skills/auto-dev/scripts/issues.py").exists() and Path("docs/reports/bugs.md").exists():
