@@ -251,5 +251,77 @@ class Cli(Base):
         self.assertEqual(run(self.root, "--set", "B-001")[0], 2)
 
 
+class Settle(Base):
+    """--settle が、main に入った直しだけを修正済みにし、入っていない・確かめられない件を変えないことを確かめる。
+    直っているのに「確認待ち」のまま残ると、直っていない件に見える。逆に、入っていない件を修正済みにすると、バグを見落とす。
+    一時のリポジトリの origin/main（update-ref で置く）を使い、PR の問い合わせ（merged_pr）は差し替えて、本物の GitHub に触らない。"""
+
+    def git(self, *args):
+        r = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def commit(self, name):
+        (self.root / name).write_text(name, encoding="utf-8")
+        self.git("add", name)
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", name)
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q", "-b", "main")
+        self.on_main = self.commit("a")
+        self.git("update-ref", "refs/remotes/origin/main", self.on_main)
+        self.git("switch", "-q", "-c", "work")
+        self.squashed = self.commit("b")  # main には squash で入った（祖先ではない）
+        self.not_merged = self.commit("c")
+        self.failing = self.commit("d")
+        for t in ("祖先の直し", "squash の直し", "コミットの無い直し", "入っていない直し", "確かめられない直し"):
+            bugs.add(self.root, t, severity="重い")
+        for bid, sha in (("B-001", self.on_main), ("B-002", self.squashed), ("B-003", ""), ("B-004", self.not_merged), ("B-005", self.failing)):
+            vals = {"状態": "確認待ち", "根拠": "テストを通した"}
+            if sha:
+                vals["直したコミット"] = sha[:7]
+            bugs.set_fields(self.root, bid, vals)
+
+        def fake(root, sha):
+            if self.squashed.startswith(sha):
+                return {"number": 12, "merge_commit_sha": "abcdef0123456789"}
+            if self.failing.startswith(sha):
+                raise RuntimeError("gh が無い")
+            return None
+        orig = bugs.merged_pr
+        bugs.merged_pr = fake
+        self.addCleanup(setattr, bugs, "merged_pr", orig)
+
+    def test_settle(self):
+        lines = bugs.settle(self.root)
+        got = {b["id"]: b for b in bugs.load(self.root)}
+        # (1) 祖先のコミットはそのまま、修正済みにする
+        self.assertEqual(got["B-001"]["状態"], "修正済み")
+        self.assertEqual(got["B-001"]["直したコミット"], self.on_main[:7])
+        self.assertTrue(got["B-001"]["直した日"])
+        self.assertEqual(got["B-001"]["根拠"], "テストを通した。コミットが main に入っている")
+        # (2) squash の PR は、マージのコミットに替える
+        self.assertEqual(got["B-002"]["状態"], "修正済み")
+        self.assertEqual(got["B-002"]["直したコミット"], "abcdef0")
+        self.assertIn("PR #12 が main に入った", got["B-002"]["根拠"])
+        # (3) コミットが無い・入っていない・確かめられない件は変えない
+        for bid in ("B-003", "B-004", "B-005"):
+            self.assertEqual(got[bid]["状態"], "確認待ち", bid)
+            self.assertFalse(got[bid]["直した日"], bid)
+        self.assertEqual(got["B-004"]["直したコミット"], self.not_merged[:7])
+        self.assertIn("確認待ち 5 件: 修正済みにした 2、残した 3（コミットが無い 1、main に入っていない 1、確かめられない 1）", lines[-1])
+        self.assertTrue(any("B-002" in s and "PR #12" in s and "abcdef0" in s for s in lines))
+        self.assertTrue(any("B-001" in s and "祖先" in s for s in lines))
+
+    def test_dry_run_does_not_write(self):
+        before = self.text()
+        lines = bugs.settle(self.root, dry_run=True)
+        self.assertEqual(self.text(), before)
+        self.assertIn("修正済みにした 2", lines[-1])
+
+
 if __name__ == "__main__":
     unittest.main()

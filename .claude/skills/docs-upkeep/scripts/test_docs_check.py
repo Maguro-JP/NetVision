@@ -74,5 +74,31 @@ class DocsCheck(unittest.TestCase):
         self.assertIn("予定の語", out)
 
 
+    def test_fence_examples_are_not_checked(self):
+        """囲みの中の壊れたリンクと言及は数えない（README の例を配る文書で、誤りにしないため）。"""
+        body = "\n```markdown\n[LICENSE](LICENSE) と `scripts/nope.sh`\n```\n\n  ~~~\n  [x](docs/NOPE.md)\n  ~~~\n\n- 例\n  ```\n  [y](NOPE2.md)\n  ```\n"
+        repo(self.dir, GOOD + body)
+        code, out = run(self.dir)
+        self.assertEqual(code, 0, out)
+
+    def test_same_link_outside_fence_still_fails(self):
+        """囲みを閉じたあとの同じ壊れたリンクは、今までどおり誤りにする（検査を弱めていないこと）。"""
+        repo(self.dir, GOOD + "\n```\n[LICENSE](LICENSE)\n```\n[LICENSE](LICENSE)\n")
+        code, out = run(self.dir)
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count("壊れたリンク: LICENSE"), 1, out)
+
+    def test_link_in_inline_code_is_not_checked(self):
+        """行の中のコードに書いたリンクの形は、リンクとして見ない。"""
+        repo(self.dir, GOOD + "\n書き方は `[LICENSE](LICENSE)` です\n")
+        code, out = run(self.dir)
+        self.assertEqual(code, 0, out)
+
+    def test_unclosed_fence_runs_to_end(self):
+        """閉じていない囲みは、ファイルの終わりまでを囲みとする。"""
+        repo(self.dir, GOOD + "\n```\n[LICENSE](LICENSE)\n\n[x](docs/NOPE.md)\n")
+        code, out = run(self.dir)
+        self.assertEqual(code, 0, out)
+
 if __name__ == "__main__":
     unittest.main()
