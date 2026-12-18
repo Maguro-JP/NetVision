@@ -159,7 +159,8 @@ class FileDiff:
 
 # ---- 場所の見分け ----------------------------------------------------------
 def norm(rel: str) -> str:
-    return str(rel).replace("\\", "/")
+    # バックスラッシュが区切りなのは Windows だけで、ほかでは名前の一字なので残す
+    return str(rel).replace(os.sep, "/")
 
 
 def is_skipped(rel: str) -> bool:
@@ -785,12 +786,14 @@ def diff_names(line: str):
 
 
 def parse_diff(text: str) -> list:
-    files, cur, new_ln, old_ln, hunk = [], None, 0, 0, 0
+    # 見出しの区間（diff --git から最初の @@ まで）だけで +++/--- を見出しと読む。ハンクの中では中身の行
+    files, cur, new_ln, old_ln, hunk, in_header = [], None, 0, 0, 0, False
     for line in text.splitlines():
         if line.startswith("diff --git "):
             m = diff_names(line)
             cur = FileDiff(m[1] if m else line.split(" b/")[-1], old_path=m[0] if m else "")
             files.append(cur)
+            in_header = True
         elif cur is None:
             continue
         elif line.startswith("new file mode"):
@@ -803,7 +806,8 @@ def parse_diff(text: str) -> list:
             m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
             if m:
                 old_ln, new_ln, hunk = int(m.group(1)), int(m.group(2)), hunk + 1
-        elif line.startswith(("+++", "---")):
+                in_header = False
+        elif in_header and line.startswith(("+++", "---")):
             continue
         elif line.startswith("+"):
             cur.added.append((new_ln, line[1:], hunk))

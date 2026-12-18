@@ -20,6 +20,24 @@ COUNT = re.compile(r"[（(]\s*\d+\s*件\s*[）)]")
 PLAN = re.compile(r"する予定|の予定だ|予定。|\bTBD\b|あとで直す|後で直す|仮置き")
 EMPH = re.compile(r"\*\*[^*\n]+\*\*")
 TABLE_SKILL = re.compile(r"^\|\s*\[?`([a-z0-9][a-z0-9-]*)`")
+FENCE = re.compile(r"^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}|~{3,})(.*)$")
+
+
+def fenced_lines(lines):
+    """コードの囲み（``` と ~~~）の中の行の番号（1 始まり）。例として書いたリンクを本物と数えないため。
+    字下げと箇条書きの中の囲みも見る。閉じていない囲みは、ファイルの終わりまでを囲みとする。"""
+    inside, opener = set(), None
+    for n, line in enumerate(lines, 1):
+        m = FENCE.match(line)
+        if opener is None:
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                opener = m.group(1)
+            continue
+        if m and m.group(1)[0] == opener[0] and len(m.group(1)) >= len(opener) and not m.group(2).strip():
+            opener = None
+            continue
+        inside.add(n)
+    return inside
 
 
 def mentioned_exists(root: Path, doc: Path, pth: str) -> bool:
@@ -53,8 +71,11 @@ def main() -> int:
     for doc in docs:
         rel = doc.relative_to(root)
         text = doc.read_text(encoding="utf-8", errors="replace")
-        for n, line in enumerate(text.splitlines(), 1):
-            for target in LINK.findall(re.sub(r"`[^`]*`", "", line)):
+        lines = text.splitlines()
+        fenced = fenced_lines(lines)
+        for n, line in enumerate(lines, 1):
+            in_fence = n in fenced  # 囲みの中は、リンクと言及を見ない
+            for target in [] if in_fence else LINK.findall(re.sub(r"`[^`]*`", "", line)):
                 if target.startswith(("http://", "https://", "mailto:", "#")):
                     continue
                 t = target.split("#")[0].split("?")[0]
@@ -62,7 +83,7 @@ def main() -> int:
                     continue
                 if not (doc.parent / t).exists() and not (root / t).exists():
                     errors.append(f"{rel}:{n} 壊れたリンク: {target}")
-            for pth in BACKTICK_PATH.findall(line) if rel.name != "SOURCES.md" else []:  # 出典の表は相手のリポジトリの場所を書く
+            for pth in BACKTICK_PATH.findall(line) if rel.name != "SOURCES.md" and not in_fence else []:  # 出典の表は相手のリポジトリの場所を書く
                 if pth.startswith("~") or any(c in pth for c in "<>*$") or re.search(r"[A-Z]{3,}", pth):
                     continue  # ひな形（YYYY など）と置き換えの印は見ない
                 if not mentioned_exists(root, doc, pth):
