@@ -136,6 +136,15 @@ gh repo list <owner> --visibility private --limit 200 --json nameWithOwner -q '.
 決まったことは、そのリポジトリの CLAUDE.md に「書かないもの」として1行で残す。
 AI が自分で決めてよいのは、デフォルトの伏せ方で伏せることと、不快な表現を「決めたこと」の形に書き直すことだけ。
 
+## フック
+
+| フック | いつ | 何をするか | 止めるか |
+|---|---|---|---|
+| `hooks/push_msg_gate.py` | PreToolUse（Bash の git push） | これから出すコミット（まだどのリモートにも無い物）のメッセージに、セッションの URL・ルーティンの ID・メールがあれば止める。precheck の「commit messages」の段と同じ形を、PR の前の push でも見る | 止める。その行を消して、コミットを書き直す。`CONTENT_AUDIT_OFF=1` で外れる |
+
+作業のブランチへの push は、precheck より前にもある（途中で止まったときのための push）。出たあとは、ブランチを消すまで GitHub に残るので、出る前に止める。
+担当（エージェント）のコミットを取り込むときは、メッセージを読む。セッションの URL の行があれば、取り込んだあとに amend で消す。
+
 ## 定期に回す
 
 public なリポジトリは月に1度 `--all` を回す。`dev-report` の月報を書くときが区切り。

@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 LIMIT = re.compile(r"weekly limit|rate limit|rejected|上限", re.I)
+LIMIT_DAYS = 8  # 週の上限が戻る 7 日に 1 日足した。これより長く止まっていて、起こすルーティンが無ければ、もう動かない
 # PR を作る・マージする・main に push する確認は、ユーザーの ❓ への返事でしか進まない（pr_gate）。催促しても動かないので待つ
 PR_WAIT = re.compile(r"\bPRs?\b|マージ|\bmerge\b|\bpush\b|\bmain\b|リリース|\brelease\b|タグ", re.I)
 REPO = re.compile(r"\b([\w.-]+)/([\w.-]+)\b")
@@ -102,12 +103,22 @@ def window_days(cron: str, days: int) -> int:
     return days
 
 
+def _children(p: Path) -> list:
+    try:
+        return sorted(p.iterdir())
+    except OSError:
+        return []
+
+
 def commits_since(clones: Path, repo: str, days: int, fetch: bool):
     """clone の中のデフォルトブランチで、days 日以内のコミット数。clone が無ければ None。"""
     if not clones or not repo:
         return None
     d = None
-    for cand in clones.iterdir() if clones.exists() else []:
+    tops = _children(clones)
+    # 読むだけで取った clone は <owner>/<repo> に置かれるので、1 段下も探す（直下だけだと「clone 無し」のまま毎回待機になる）
+    subs = [c for p in tops if p.is_dir() and not p.name.startswith(".") and not (p / ".git").exists() for c in _children(p)]
+    for cand in tops + subs:
         if cand.name.lower() == repo.lower() and (cand / ".git").exists():
             d = cand
             break
@@ -159,8 +170,12 @@ def judge(sessions, triggers, now, clones=None, days=3, fetch=False, details=Non
             else:
                 verdict, why, act = "答え待ち", f"{idle} 日。{need[:60]}", "待機（人のセッション。触らない）"
         elif "FAILED" in bucket:
-            if LIMIT.search(detail):
+            if LIMIT.search(detail) and (enabled or keep or idle < LIMIT_DAYS):
                 verdict, why, act = "上限で止まった", detail, "待機（戻ったら次の実行で動く）"
+            elif LIMIT.search(detail):
+                # 上限は 1 週間で戻る。戻ったあとも、起こすルーティンが無ければ動かない。待機のまま残すと、止まったセッションが溜まる
+                verdict, why, act = "無駄", f"上限で止まったまま {idle} 日、起こすルーティン無し", "消す（アーカイブ）"
+                actions["archive"].append({"id": sid, "title": title, "why": why})
             elif not reason:
                 verdict, why, act = "理由を見る", "一覧に落ちた理由が無い", "理由を見る（get_session の post_turn_summary.status_detail を --details で渡す。weekly limit か rejected なら待機）"
                 actions["check"].append({"id": sid, "title": title})

@@ -23,7 +23,9 @@ description: GitHub Actions の通知を必ず受け取り、終わる前に確�
 5. 完了の通知なら、`✅ Actions: PR #N は通りました（<sha の先頭 7 桁>）` を 1 行。そのあとは聞かずにマージする。方針（`auto_merge` が false、`human_review_required` が true）や他の人の関わりで許可が要るときだけ `❓ <リポジトリ>: PR #N をマージしてよいですか（Actions 通過）` を 1 行
 6. 落ちた通知なら、`❌ Actions: PR #N は落ちました` を 1 行書き、ci-triage で原因を特定して直し、push して次の通知を待つ。マージも ❓ もしない
 7. workflow の無いリポジトリは通知が来ない。マージの前に `gh api repos/<owner>/<repo>/commits/<head の sha>/check-runs` を `--jq` なしで読み（`--jq .total_count` でもよい）、0 件か全部 success・skipped なら、マージに `-f sha=<その sha>` を付けて呼ぶ。フックはこの結果を見て通す（同じターンで読んだ結果も見える）。作成や push の直後の 0 件は、workflow がまだ check を作っていないだけのことがあるので、`.github/workflows/` の起動条件も見てから決める。PR の番号と「Actions は無い」を書いた ❓ か 🔵 の行でも通るが、マージの呼び出しより前に書き終えた自分の文の行だけを数える
-8. マージしたら `unsubscribe_pr_activity` で購読を外す（solo-pr-flow の後片付け）
+8. 方針で人の返事が要るリポジトリ（`auto_merge` が false か `human_review_required` が true）では、gh api のマージも、最後の人の発言がそのマージを認めていなければ `ci_merge_gate.py` が止める。認める形は、発言にその PR の番号とマージの語がある、直前の ❓（マージの語と番号を書いた行）への返事である、聞かずにと言っている、の 3 つで、断りの語があれば認めない。方針は、作業の木の origin がそのリポジトリならその木の、違えば親のディレクトリの直下の clone の `.claude/policy/*.json` を読み、人の返事を求める物が 1 つでもあれば聞く
+9. gh api の PR の作成とマージは、出す先頭（作成はブランチの先頭、マージは `-f sha=` の先頭）で precheck が通った記録が無ければ `ci_merge_gate.py` が止める。PR を作ったあとにコミットを足したら、その先頭で precheck.py を動かしてからマージする。人がその PR のマージを言っているときは止めない。落ちた記録は、`❌ precheck: <リポジトリの名前> は …` の行で結果を書いていれば止めない。手元にそのリポジトリの木が無いときは、判定できないので止めない
+10. マージしたら `unsubscribe_pr_activity` で購読を外す（solo-pr-flow の後片付け）
 
 ## フック
 
@@ -31,7 +33,7 @@ description: GitHub Actions の通知を必ず受け取り、終わる前に確�
 |---|---|---|---|
 | `hooks/ci_prompt.py` | UserPromptSubmit | 通知のターンに、何をするか（ReadNotifications、✅ か ❌、❓、ci-triage、待つ）を 1 行差し込む | 止めない |
 | `hooks/ci_gate.py` | Stop | PR を作ったのに購読していない、Actions が終わっていないのにマージの ❓、通知を受けたのに結果を書いていない、の 3 つを見る | 止める（足りない 1 行だけを求める） |
-| `hooks/ci_merge_gate.py` | PreToolUse（merge_pull_request、gh api のマージ） | その PR の完了して通った通知が記録に無ければマージしない。通知のあとに push していても止める。Actions の無いリポジトリは、記録の中の head の check-runs の結果（0 件か全部 success・skipped）か、「Actions は無い」の行で通す | 止める |
+| `hooks/ci_merge_gate.py` | PreToolUse（merge_pull_request、gh api の PR の作成とマージ） | その PR の完了して通った通知が記録に無ければマージしない。通知のあとに push していても止める。Actions の無いリポジトリは、記録の中の head の check-runs の結果（0 件か全部 success・skipped）か、「Actions は無い」の行で通す。gh api の PR の作成とマージは、出す先頭で precheck が通った記録が無ければ止め、方針で人の返事が要るリポジトリのマージは、人の発言がそのマージを認めていなければ止める | 止める |
 
 通知の読み方は `scripts/ci_state.py`（会話の記録から kind、head_sha、pr、conclusion を拾い、PR ごとの最後の状態を出す）。
 その PR への、結果がまだ無いマージの呼び出しは、通知のあとの push に数えない。マージの前のフックが判定している最中の呼び出し自身が、記録に入っていることがあるため。

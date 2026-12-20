@@ -119,6 +119,29 @@ class Judge(unittest.TestCase):
         self.assertEqual(repo_of("Maguro-JP/Repo-A の long-dev。docs/ROADMAP.md を読む"), "Repo-A")
         self.assertIsNone(repo_of("docs/ROADMAP.md だけ"))
 
+    def test_limit_stop_without_a_routine_is_archived_after_the_limit_returns(self):
+        # 上限は 1 週間で戻る。起こすルーティンが無いセッションは、戻っても動かない。待機のまま残すと、止まったセッションが溜まる
+        lim = {"status_detail": "You've hit your weekly limit"}
+        failed = dict(bucket="SESSION_STATUS_BUCKET_FAILED", parent_session_id="p", post_turn_summary=lim)
+        sessions = [sess("s_dead", "上限のまま 20 日", days=20, **failed), sess("s_new", "上限で止まったばかり", days=2, **failed),
+                    sess("s_bound", "ルーティンが起こす", days=20, **failed), sess("s_keep", "残す印", days=20, tags=["feedback-session:keep"], **failed),
+                    sess("s_off", "無効のルーティンだけ", days=20, **failed)]
+        triggers = [trig("t1", "s_bound", "Maguro-JP/Demo の long-dev"), trig("t2", "s_off", "Maguro-JP/Demo の long-dev", enabled=False)]
+        rows, actions = judge(sessions, triggers, NOW)
+        self.assertEqual(sorted(a["id"] for a in actions["archive"]), ["s_dead", "s_off"])
+        got = {r[0]: r[2] for r in rows}
+        self.assertEqual([got[k] for k in ("上限で止まったばかり", "ルーティンが起こす", "残す印")], ["上限で止まった"] * 3)
+        self.assertEqual(actions["nudge"], [])
+
+    def test_read_only_clone_one_level_down_is_found(self):
+        # 読むだけで取った clone は <owner>/<repo> に置かれる。直下しか探さないと「clone 無し」のまま毎回待機になる
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "owner").mkdir()
+            make_clone(root / "owner", "Deep", 10)
+            rows, _ = judge([sess("s1", "深い所の clone")], [trig("t1", "s1", "Maguro-JP/Deep の long-dev")], NOW, clones=root)
+            self.assertEqual({r[0]: r[2] for r in rows}["深い所の clone"], "サボり")
+
     def test_failed_without_a_reason_is_checked_before_nudging(self):
         # 一覧には落ちた理由（post_turn_summary.status_detail）が無いことがある。見ずに催促すると、週の上限で止まったセッションを起こそうとする
         sessions = [sess("s_nolimit", "理由の無い落ちた", bucket="SESSION_STATUS_BUCKET_FAILED", days=1, parent_session_id="p"),

@@ -61,18 +61,24 @@ def git(root, *args) -> str:
     return out.strip() if code == 0 else ""
 
 
+def posix(s: str) -> str:
+    """区切りを / にそろえる。POSIX では \\ は名前に使える字なので、置き換えない（置き換えると、違う名前のファイルとして出て、
+    飛ばす場所とテストの見分けも、無いディレクトリの名前で決まる）。"""
+    return s.replace(os.sep, "/")
+
+
 def relpath(root: Path, p) -> str:
     """ツールが返すパス（./x、絶対、root からの相対）を root からの相対にそろえる。"""
     q = Path(str(p))
     q = q if q.is_absolute() else root / q
     try:
-        return str(q.resolve().relative_to(root.resolve())).replace("\\", "/")
+        return posix(str(q.resolve().relative_to(root.resolve())))
     except ValueError:
-        return str(p).replace("\\", "/").removeprefix("./")
+        return posix(str(p)).removeprefix("./")
 
 
 def is_skipped(rel: str) -> bool:
-    parts = rel.replace("\\", "/").split("/")
+    parts = posix(rel).split("/")
     if any(p in SKIP_DIRS for p in parts[:-1]):
         return True
     if rel.endswith(".min.js") or rel.endswith(".min.css"):
@@ -84,8 +90,8 @@ def is_skipped(rel: str) -> bool:
 
 def is_test(rel: str) -> bool:
     """テストのファイル。中に悪い例を書くので、型の検査は飛ばす（構文の検査は飛ばさない）。"""
-    name = rel.replace("\\", "/").split("/")[-1]
-    parts = rel.replace("\\", "/").split("/")
+    name = posix(rel).split("/")[-1]
+    parts = posix(rel).split("/")
     if any(p in ("tests", "test", "__tests__", "spec", "fixtures") for p in parts[:-1]):
         return True
     return bool(re.match(r"test_.*\.py$|.*_test\.py$|.*\.(test|spec)\.[jt]sx?$|conftest\.py$", name))

@@ -26,10 +26,12 @@ from terms import clean_lines, load_table  # noqa: E402
 SYSTEMISH = re.compile(r"^\s*<|wake reason|task-notification|SYSTEM NOTIFICATION|system-reminder|This session is being continued"
                        r"|hook feedback|hook success|<command-name>|Caveat:"
                        r"|^\s*The user hasn.t heard from you in a while|^\s*This session.s worker process was restarted"
-                       r"|^\s*Another Claude session sent a message|^\s*\[Subagent hand-back\]")
+                       r"|^\s*Another Claude session sent a message|^\s*\[Subagent hand-back\]|^\s*\[Request interrupted by user")
 WORD = re.compile(r"[ァ-ヴー]{2,}|[A-Za-z][A-Za-z0-9_-]{1,}|[一-龥]{2,}")
 MAX_LEN = 1500
 KEEP = 3000
+# 数え方（SYSTEMISH、子のエージェントの除外）を変えたら上げる。前の版の数には通知の語が混ざっているので、読まずに数え直す
+VERSION = 2
 
 
 def state_path() -> Path:
@@ -39,7 +41,7 @@ def state_path() -> Path:
 def load_state() -> dict:
     try:
         d = json.loads(state_path().read_text(encoding="utf-8"))
-        if isinstance(d, dict) and isinstance(d.get("words"), dict):
+        if isinstance(d, dict) and d.get("v") == VERSION and isinstance(d.get("words"), dict):
             return d
     except (OSError, ValueError):
         pass
@@ -51,7 +53,7 @@ def save_state(d: dict) -> None:
     p = state_path()
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"n": d["n"], "words": words}, ensure_ascii=False), encoding="utf-8")
+        p.write_text(json.dumps({"v": VERSION, "n": d["n"], "words": words}, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
 
@@ -79,7 +81,7 @@ def scan(d: dict, path: str) -> None:
             e = json.loads(line)
         except ValueError:
             continue
-        if e.get("type") != "user":
+        if e.get("type") != "user" or e.get("isSidechain"):
             continue
         c = e.get("message", {}).get("content", [])
         if isinstance(c, str):

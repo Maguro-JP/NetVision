@@ -162,6 +162,7 @@ class Hooks(unittest.TestCase):
             user("The user hasn't heard from you in a while. Please reply."),
             user("Another Claude session sent a message:\n<agent-message from=\"x\">reply soon</agent-message>"),
             user("[Subagent hand-back] The text below is the final report of a subagent. Reply soon."),
+            user("[Request interrupted by user for tool use]"),
             user("<system-reminder>reminder only</system-reminder>\nバグを直して"),
             user("バグの直しを見て"),
         ]
@@ -170,8 +171,24 @@ class Hooks(unittest.TestCase):
         st = json.loads((self.dir / "terms.json").read_text(encoding="utf-8"))
         self.assertEqual(st["n"], 2)
         self.assertEqual(st["words"].get("バグ"), 2)
-        for w in ("worker", "restarted", "previous", "hand-back", "reply"):
+        for w in ("worker", "restarted", "previous", "hand-back", "reply", "interrupted"):
             self.assertNotIn(w, st["words"])
+
+    def test_scan_skips_subagent_prompts(self):
+        # 子のエージェントの記録（isSidechain）の user の行は、親の AI が書いた指示で、人の発言ではない
+        side = dict(user("担当の報告を書いて"), isSidechain=True)
+        self.t.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in [side, user("バグを直して")]) + "\n", encoding="utf-8")
+        self.run_learn(["--scan", str(self.t)])
+        st = json.loads((self.dir / "terms.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["n"], 1)
+        self.assertNotIn("担当", st["words"])
+
+    def test_candidates_drop_counts_from_older_filter(self):
+        # 通知を数えていた前の版が残した数は、今の版の候補に出さない
+        (self.dir / "terms.json").write_text(json.dumps({"n": 11, "words": {"worker": 11, "restarted": 11}}), encoding="utf-8")
+        code, out = self.run_learn(["--candidates", "5"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("worker", out)
 
     def test_candidates_exclude_table_words(self):
         for _ in range(2):

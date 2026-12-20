@@ -323,5 +323,30 @@ class Settle(Base):
         self.assertIn("修正済みにした 2", lines[-1])
 
 
+
+class Pending(Settle):
+    """--pending が、この PR に入っている直し（確認待ちのまま main に入れてはいけない物）だけを出すことを確かめる。
+    main に入り済みの遅れ（settle が片付ける物）と、取り込んでいない別のブランチの直しは出さない。出しすぎると、ほかの件で PR が止まる。"""
+
+    def test_pending(self):
+        self.git("switch", "-q", "-c", "side", self.on_main)
+        picked = self.commit("e")
+        waiting = self.commit("f")
+        self.git("switch", "-q", "work")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "cherry-pick", picked)
+        for title in ("取り込んだ直し", "取り込んでいない直し", "この木に無いコミットの直し"):
+            bugs.add(self.root, title, severity="重い")
+        for bid, sha in (("B-006", picked[:7]), ("B-007", waiting[:7]), ("B-008", "0123abc")):
+            bugs.set_fields(self.root, bid, {"状態": "確認待ち", "直したコミット": sha})
+        # B-001 は main に入り済み（settle の仕事）、B-003 はコミットが無い、B-007 は取り込んでいない、B-008 は確かめられない
+        self.assertEqual({row.split()[0] for row in bugs.pending(self.root)}, {"B-002", "B-004", "B-005", "B-006"})
+        r = subprocess.run([sys.executable, bugs.__file__, "--pending", "--root", str(self.root)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        for bid in ("B-002", "B-004", "B-005", "B-006"):
+            bugs.set_fields(self.root, bid, {"状態": "修正済み"})
+        r = subprocess.run([sys.executable, bugs.__file__, "--pending", "--root", str(self.root)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

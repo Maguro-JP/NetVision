@@ -145,6 +145,10 @@ def main() -> int:
     # 変わった試験を疑う（何を確かめる試験かが書いてあるか、確かめる文があるか、本物の HOME や今の時刻に寄っていないか）。注意で、落とさない
     if Path(".claude/skills/no-fake/scripts/tests_doubt.py").exists():
         steps.append(("test-doubt", f"{sys.executable} .claude/skills/no-fake/scripts/tests_doubt.py . --diff {since}"))
+    # 帳簿の確認待ちのうち、直しがこの PR（今の HEAD）に入っている件。確認待ちのまま main に入れると、直っている件が直っていないように
+    # 見え続ける（担当のブランチのコミットを書いた件は、squash のあと settle でも確かめられない）。NG。main に入り済みの遅れは出さない
+    if Path(".claude/skills/bug-first/scripts/bugs.py").exists() and Path("docs/reports/bugs.md").exists():
+        steps.append(("ledger", f"{sys.executable} .claude/skills/bug-first/scripts/bugs.py --pending"))
     # 帳簿（docs/reports/bugs.md）で状態が確認待ちか修正済みに進んだ節に Issue の番号があるのに、コミットメッセージに Fixes #N が無いときの知らせ。
     # 注意で、落とさない。PR の本文に書く道もあり、PR を作る前のここからは本文が見えない
     if Path(".claude/skills/auto-dev/scripts/issues.py").exists() and Path("docs/reports/bugs.md").exists():

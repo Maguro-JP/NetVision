@@ -29,6 +29,10 @@ def main() -> int:
         failed = bool(re.search(r"\"conclusion\":\s*\"(failure|timed_out|action_required|startup_failure|cancelled)\"", p))
         msg = ("Actions が落ちた通知。❌ で結果を 1 行書き、ci-triage で原因を特定して直す。マージも ❓ もしない（actions-watch）" if failed else
                "Actions の完了の通知。✅ Actions: 通った を 1 行書き、聞かずにマージする（方針で人のレビューが要るときだけ、PR の番号と結果を添えて ❓）。他の返事はしない（actions-watch）")
+        if not failed and re.search(r"kind=\"?check_run\.completed", p) and not re.search(r"kind=\"?(?:check_suite|workflow_run)\.completed", p):
+            # check の 1 つが通っただけでは、ほかの check が動いているかもしれない。ci_state.py も同じ通知を「動いている」と読む（読み方をそろえる）
+            msg = ("check の 1 つが終わった通知。ほかの check がまだ動いているかもしれないので、全部の完了（check_suite）の通知を待つ。マージしない。"
+                   "待てないときは、head の check-runs を --jq なしで 1 回読む（actions-watch）")
     elif re.search(r"kind=\"?(check_suite\.(requested|rerequested)|workflow_run\.(requested|in_progress))", p):
         msg = "Actions が動き始めた通知。待つ。sleep も polling もしない。完了の通知で ✅ か ❌ を出す（actions-watch）"
     if not msg:

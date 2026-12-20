@@ -161,6 +161,15 @@ class Prompts(Base):
             self.assertIn(want, p)
         self.assertNotIn("Fixes #", p)  # Issue の無い節には、閉じる行を書かせない
 
+    def test_prompt_forbids_the_session_line_in_commit_messages(self):
+        """担当のコミットに付いたセッションの URL の行が、取り込んだあとの push で、公開のブランチに出た。決まりを、リポジトリの文に任せず、プロンプトに書く。"""
+        self.ledger(("起動しない", "致命的", "未修正"))
+        code, out, _ = self.squad("--prompts")
+        self.assertEqual(code, 0)
+        p = json.loads(out.splitlines()[0])["prompt"]
+        self.assertIn("Co-Authored-By の行だけ", p)
+        self.assertIn("Claude-Session:", p)
+
     def test_prompt_carries_the_issue_number_and_the_already_fixed_path(self):
         """Issue のある節の prompt は、コミットメッセージに Fixes #N を書かせる。入れ物の項目には書かせない。すでに直っていた物は、根拠を帳簿に書いて状態を進められる。"""
         self.ledger(("起動しない", "致命的", "未修正"), ("並びが逆", "重い", "未修正"))

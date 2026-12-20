@@ -19,6 +19,7 @@
                                                    --evidence は、直っていた・再現しないと決めた根拠を「根拠」の欄に書く
   bugs.py --count [--strict]                       直していない致命的の数。--strict は 1 件でもあれば終了コード 1
   bugs.py --stats [--since YYYY-MM-DD]             日報・週報に写す 1 行（見つけた、直した、残り、致命的を直すまでの時間）
+  bugs.py --pending                                確認待ちのまま、直しが今の HEAD に入っている件を出す（あれば終了コード 1。precheck が PR の前に動かす）
   bugs.py --settle [--dry-run]                     確認待ちで、直したコミットがデフォルトのブランチに入った件（祖先か、PR のマージ）を修正済みにする
   どれも --root DIR でリポジトリの根を指せる（既定は git の根）
 """
@@ -320,6 +321,32 @@ def settle(root: Path, dry_run: bool = False) -> list:
     return lines
 
 
+def pending(root: Path) -> list:
+    """確認待ちの件のうち、直しがこの PR（今の HEAD）に入っている物を、行で返す。
+    取り込んだ直しを確認待ちのまま main に入れると、直っている件が直っていないように見え続ける。担当のブランチのコミットを書いた件は、
+    squash のあと GitHub に無いので、settle でも確かめられない。PR を出す前のここで、修正済みにして、コミットを取り込んだ物に書き直す。
+    main に入り済みの遅れ（settle が片付ける）と、取り込んでいない別のブランチの直しは出さない。"""
+    base = f"origin/{default_branch(root)}"
+    out = []
+    for b in load(root):
+        sha = b["直したコミット"].split()[0] if b["直したコミット"].split() else ""
+        if not b["状態"].startswith("確認待ち") or not sha:
+            continue
+        r = _git(root, "cat-file", "-e", f"{sha}^{{commit}}")
+        if r is None or r.returncode != 0:
+            continue  # この木に無いコミットは、ここでは確かめられない（settle が「確かめられない」と出す）
+        in_head = _git(root, "merge-base", "--is-ancestor", sha, "HEAD")
+        in_base = _git(root, "merge-base", "--is-ancestor", sha, base)
+        if in_head is not None and in_head.returncode == 0:
+            if in_base is None or in_base.returncode != 0:
+                out.append(f"{b['id']}  直したコミット {sha} は、この PR に入っている。同じ PR で修正済みにする（bugs.py --set {b['id']} --state 修正済み）")
+            continue
+        r = _git(root, "cherry", "HEAD", sha, f"{sha}~1")
+        if r is not None and r.returncode == 0 and r.stdout.strip().startswith("-"):
+            out.append(f"{b['id']}  直したコミット {sha} と同じ変更が、今の HEAD に取り込まれている。修正済みにして、コミットを取り込んだ物に書き直す")
+    return out
+
+
 def _when(s: str):
     for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d"):
         try:
@@ -372,6 +399,7 @@ def main() -> int:
     ap.add_argument("--evidence")
     ap.add_argument("--issue", metavar="番号")
     ap.add_argument("--settle", action="store_true")
+    ap.add_argument("--pending", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--root")
     a = ap.parse_args()
@@ -388,6 +416,10 @@ def main() -> int:
             if said:
                 print(said)
         return 0
+    if a.pending:
+        rows = pending(root)
+        print("\n".join(rows) if rows else "確認待ちのまま、この PR に入っている直しは無い")
+        return 1 if rows else 0
     if a.settle:
         print("\n".join(settle(root, a.dry_run)))
         return 0
