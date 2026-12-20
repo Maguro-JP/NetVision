@@ -10,7 +10,9 @@
 """
 
 import json
+import os
 import re
+import subprocess
 import sys
 
 # 通知の中の目印。kind のあとに head_sha と pr が続く（間に説明の文が挟まる）
@@ -339,6 +341,169 @@ def human_turn(state: dict) -> dict:
     if not starts:
         return {"line": -1, "text": ""}
     return starts[-1]
+
+
+ORIGIN = re.compile(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+
+
+def _git(tree: str, *args) -> str:
+    try:
+        r = subprocess.run(["git", "-C", tree, *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def origin_of(tree: str) -> str:
+    """作業の木の origin の owner/repo（小文字）。読めなければ空。"""
+    m = ORIGIN.search(_git(tree, "remote", "get-url", "origin"))
+    return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
+
+
+def _config_origin(tree: str) -> str:
+    """clone の .git/config に書いてある origin の owner/repo（小文字）。並んだ clone を 1 つずつ git に聞くと遅いので、ファイルを読む。"""
+    try:
+        with open(os.path.join(tree, ".git", "config"), encoding="utf-8", errors="replace") as fh:
+            m = re.search(r'\[remote "origin"\][^\[]*?url\s*=\s*(\S+)', fh.read())
+    except OSError:
+        return ""
+    mm = ORIGIN.search(m.group(1)) if m else None
+    return f"{mm.group(1)}/{mm.group(2)}".lower() if mm else ""
+
+
+def tree_for(repo: str, cwd: str) -> str:
+    """そのリポジトリの作業の木（一番上のディレクトリ）。今の木の origin が同じならその木、違えば、今の木と並んだ clone。無ければ空。"""
+    want = repo.lower()
+    if not want or not cwd or not os.path.isdir(cwd):
+        return ""
+    top = _git(cwd, "rev-parse", "--show-toplevel") or os.path.abspath(cwd)
+    if origin_of(cwd) == want:
+        return top
+    parent = os.path.dirname(top)
+    try:
+        names = sorted(os.listdir(parent))
+    except OSError:
+        return ""
+    for n in names:
+        p = os.path.join(parent, n)
+        if _config_origin(p) == want:
+            return p
+    return ""
+
+
+def branch_sha(tree: str, branch: str) -> str:
+    """作業の木の中の、そのブランチの先頭。無ければ空。"""
+    return _git(tree, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}")
+
+
+def policy_for(repo: str, cwd: str):
+    """そのリポジトリの方針 (ファイル, 中身の dict) か None。作業の木は tree_for で探す。
+    壊れた JSON は ValueError で返し、呼ぶ側が今までどおりにする（フックの不具合で作業を止めない）。"""
+    t = tree_for(repo, cwd)
+    if not t:
+        return None
+    d = os.path.join(t, ".claude", "policy")
+    found = []
+    for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if name.endswith(".json"):
+            f = os.path.join(d, name)
+            with open(f, encoding="utf-8") as fh:
+                data = json.load(fh)  # 壊れていれば ValueError
+            if isinstance(data, dict):
+                found.append((f, data))
+    # 方針はユーザーごとに 1 つ置かれる（workspace-policy）。だれの方針かはフックから分からないので、
+    # 人の返事を求める物が 1 つでもあれば、それを返す（名前の順で最初の 1 つだけを読むと、聞くはずの PR が通る）
+    for f, data in found:
+        if needs_human(data):
+            return f, data
+    return found[0] if found else None
+
+
+def needs_human(policy: dict) -> bool:
+    return policy.get("auto_merge") is False or policy.get("human_review_required") is True
+
+
+MERGE_WORD = re.compile(r"マージ|merge", re.I)
+# マージそのものを断る形。聞かずにと言っていても、こちらを先に読む
+NO_MERGE = re.compile(r"マージ(?:は|を|も|だけは)?\s*(?:しない|するな|しません|待|やめ|止め|中止|だめ|ダメ|駄目|まだ)|\b(?:don'?t|do not|never)\s+merge\b", re.I)
+# 断りと、聞かずにの語は、pr_gate.py の REFUSE・WAIVE と同じ読み方にする（2 つのフックで、人の返事の読み方を変えない）
+REFUSE = re.compile(r"違う|ちがう|やめ|だめ|ダメ|駄目|待て|待って|まだ|しないで|するな|中止|止め|直して|直せ|戻せ|\b(?:don'?t|do not|not yet|wait|hold)\b", re.I)
+WAIVE = re.compile(r"確認なし|確認は(?:要|い)らない|聞かずに|聞かないで|そのまま(?:作って|マージ|出して)|毎回聞くな|聞くな")
+ASK_MARKS = "❓❔"
+
+
+def human_said_merge(state: dict, pr_number: int) -> bool:
+    """最後の人の発言が、その PR のマージを認めているか。通知・差し戻し・ツールの結果は人の発言に数えない。
+
+    認める形は 3 つ。(1) 発言に、その PR の番号（#12、PR 12、pull/12、12 番）とマージの語がある。日付の中の数字は番号に数えない
+    (2) 直前の自分の ❓（マージの語とその番号を書いた行）への返事である。番号を書き直させると、返事をもらうたびに聞き直すことになる
+    (3) 聞かずにと言っている。断りの語があれば、認めない。"""
+    starts = [u for u in state["users"] if not u["result"] and not NOT_HUMAN.search(u["text"])]
+    if not starts:
+        return False
+    last = starts[-1]
+    text = last["text"]
+    if NO_MERGE.search(text):
+        return False
+    if WAIVE.search(text):
+        return True
+    if REFUSE.search(text):
+        return False
+    n = pr_number
+    if MERGE_WORD.search(text) and re.search(rf"(?:#\s*|PR\s*#?\s*|pulls?/){n}(?!\d)|(?<![\d./-]){n}\s*番", text, re.I):
+        return True
+    prev = starts[-2]["line"] if len(starts) >= 2 else -1
+    for t in state["texts"]:
+        if prev < t["line"] < last["line"]:
+            for row in t["text"].splitlines():
+                s = row.strip()
+                if s and s[0] in ASK_MARKS and MERGE_WORD.search(s) and re.search(rf"#{n}(?!\d)", s):
+                    return True
+    return False
+
+
+HEAD_FIELD = re.compile(r"(?:^|\s)(?:-f|-F|--field|--raw-field)[\s=]+[\"']?head=[\"']?(?:[\w.-]+:)?([\w./-]+)")
+
+
+def created_head(cmd: str) -> str:
+    """gh api の PR の作成に書いた、出すブランチ（-f head=<ブランチ>）。無ければ空。"""
+    m = HEAD_FIELD.search(cmd)
+    return m.group(1) if m else ""
+
+
+def stamp_for(repo: str, sha: str):
+    """precheck が、その先頭（sha）で通った記録があるか。(真偽, 理由)。
+    記録は verify-before-done の precheck.py が ~/.claude/state/pr-gate/<リポジトリの名前>.json に書く（pr_gate.py が読む物と同じ）。
+    先頭が同じなら、記録の古さは見ない（中身が変わっていないので、検査の結果も変わらない）。"""
+    root = os.environ.get("PR_GATE_STATE") or os.path.join(os.path.expanduser("~"), ".claude", "state", "pr-gate")
+    try:
+        with open(os.path.join(root, repo.rpartition("/")[2].lower() + ".json"), encoding="utf-8") as fh:
+            st = json.load(fh)
+    except OSError:
+        return False, "記録が無い"
+    except ValueError:
+        return False, "記録が読めない"
+    if not isinstance(st, dict) or not _same_sha(str(st.get("sha") or ""), sha):
+        got = str(st.get("sha") or "")[:7] if isinstance(st, dict) else ""
+        return False, f"記録の先頭（{got or '無し'}）が、出す先頭（{sha[:7]}）と違う"
+    if not st.get("ok"):
+        return False, "落ちた検査がある"
+    return True, ""
+
+
+def says_precheck_failed(state: dict, repo: str, pr_number=None) -> bool:
+    """最後の人の発言から後の自分の返答に、落ちた precheck を ❌ の行で書いているか（リポジトリの名前か PR の番号つき）。
+    落ちた検査を黙って出すことは止めるが、結果を ❌ で書いて出すことは止めない（基準で止めずに、結果を横に書く決まり）。"""
+    start = human_turn(state)["line"]
+    name = repo.rpartition("/")[2].lower()
+    for t in state.get("texts", []):
+        if t["line"] <= start:
+            continue
+        for row in t["text"].splitlines():
+            s = row.strip()
+            if s.startswith("❌") and "precheck" in s.lower() and (name in s.lower() or (pr_number and re.search(rf"#{int(pr_number)}(?!\d)", s))):
+                return True
+    return False
 
 
 def current_turn(state: dict) -> dict:

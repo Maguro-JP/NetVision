@@ -52,9 +52,9 @@ def write(lines):
     return str(p)
 
 
-def run_hook(name, payload):
+def run_hook(name, payload, **env):
     r = subprocess.run([sys.executable, str(HOOKS / name)], input=json.dumps(payload), capture_output=True, text=True, timeout=60,
-                       env=dict(os.environ, ACTIONS_WATCH_OFF="0"))
+                       env=dict(os.environ, ACTIONS_WATCH_OFF="0", **env))
     return r.returncode, r.stdout + r.stderr
 
 
@@ -381,6 +381,187 @@ class Prompt(unittest.TestCase):
         self.assertIn("ci-triage", self.ask(event("workflow_run.completed", "failure")))
         self.assertIn("待つ", self.ask(event("check_suite.requested")))
         self.assertEqual(self.ask("普通の一言"), "")
+
+
+class Policy(unittest.TestCase):
+    """B-015: 方針で人の返事が要るリポジトリの PR は、gh api のマージでも、人の発言にその PR の番号とマージの語が無ければ止まる。
+    方針が無い・auto_merge が true のときは、今までどおり Actions の判定だけで通る。"""
+
+    def tree(self, policy, same=True):
+        # 作業の木と、親のディレクトリの直下の clone。same なら作業の木の origin がそのリポジトリ
+        base = Path(tempfile.mkdtemp())
+        work, other = base / "work", base / "repo-clone"
+        for p, url in ((work, "https://github.com/Owner/Repo.git" if same else "https://github.com/Owner/Work.git"),
+                       (other, "https://github.com/owner/repo")):
+            p.mkdir()
+            subprocess.run(["git", "init", "-q", str(p)], check=True)
+            subprocess.run(["git", "-C", str(p), "remote", "add", "origin", url], check=True)
+        if policy is not None:
+            target = work if same else other
+            (target / ".claude" / "policy").mkdir(parents=True)
+            (target / ".claude" / "policy" / "p.json").write_text(policy if isinstance(policy, str) else json.dumps(policy), encoding="utf-8")
+        return str(work)
+
+    def pre(self, cwd, lines):
+        cmd = f"{MERGE} -f sha={SHA}"
+        # precheck の記録は、通った物を一時の場所に置く（ここで確かめるのは方針の読み方。記録の読み方は Stamp で確かめる）
+        return run_hook("ci_merge_gate.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd,
+                                             "transcript_path": write(lines + [bash("toolu_m", cmd)])}, PR_GATE_STATE=stamp())
+
+    def ok_actions(self, said):
+        return [user(said), user(event("check_suite.completed"))]
+
+    def test_review_required_blocks_without_a_human_reply(self):
+        for pol in ({"auto_merge": False}, {"auto_merge": True, "human_review_required": True}):
+            for same in (True, False):
+                code, out = self.pre(self.tree(pol, same), self.ok_actions("続けて"))
+                self.assertEqual(code, 2, (pol, same, out))
+                self.assertIn("PR #12", out)
+
+    def test_no_policy_or_auto_merge_passes_as_before(self):
+        for pol in (None, {"auto_merge": True, "human_review_required": False}):
+            code, out = self.pre(self.tree(pol), self.ok_actions("続けて"))
+            self.assertEqual(code, 0, out)
+
+    def test_human_reply_with_the_number_and_merge_passes(self):
+        code, out = self.pre(self.tree({"auto_merge": False}, False), self.ok_actions("PR #12 をマージして"))
+        self.assertEqual(code, 0, out)
+        code, out = self.pre(self.tree({"auto_merge": False}), self.ok_actions("#120 をマージして"))
+        self.assertEqual(code, 2, out)
+
+    def test_merge_in_notifications_or_hook_messages_is_not_a_human_reply(self):
+        lines = [user("続けて"), assistant("❓ PR #12 をマージしてよいですか"),
+                 user("Stop hook feedback: PR #12 のマージの ❓ を出す"), user(event("check_suite.completed"))]
+        code, out = self.pre(self.tree({"auto_merge": False}), lines)
+        self.assertEqual(code, 2, out)
+
+    def test_reply_to_the_question_about_this_pr_passes(self):
+        # 番号を書いた ❓ への返事は、番号が無くても、その PR への返事として読む。番号を書き直させると、返事のたびに聞き直すことになる
+        pol = {"auto_merge": False}
+        ask = [user("続けて"), assistant("❓ マージ: PR #12 をマージしてよいですか"), user("いいよ"), user(event("check_suite.completed"))]
+        self.assertEqual(self.pre(self.tree(pol), ask)[0], 0)
+        other = [user("続けて"), assistant("❓ マージ: PR #13 をマージしてよいですか"), user("いいよ"), user(event("check_suite.completed"))]
+        self.assertEqual(self.pre(self.tree(pol), other)[0], 2)
+        old = [user("続けて"), assistant("❓ マージ: PR #12 をマージしてよいですか"), user("先に別の所を見て"), assistant("★ 見ました"),
+               user("いいよ"), user(event("check_suite.completed"))]
+        self.assertEqual(self.pre(self.tree(pol), old)[0], 2)  # 別の話のあとの返事は、古い ❓ への返事にしない
+
+    def test_refusal_and_negation_block(self):
+        pol = {"auto_merge": False}
+        for said in ("#12 はマージしないで", "PR #12 のマージは待って", "聞かずに進めて。ただし #12 のマージはまだ", "don't merge #12"):
+            with self.subTest(said=said):
+                self.assertEqual(self.pre(self.tree(pol), self.ok_actions(said))[0], 2)
+        ask = [user("続けて"), assistant("❓ マージ: PR #12 をマージしてよいですか"), user("やめて"), user(event("check_suite.completed"))]
+        self.assertEqual(self.pre(self.tree(pol), ask)[0], 2)
+
+    def test_a_number_inside_a_date_is_not_the_pr(self):
+        pol = {"auto_merge": False}
+        self.assertEqual(self.pre(self.tree(pol), self.ok_actions("12月20日までにマージして"))[0], 2)
+        self.assertEqual(self.pre(self.tree(pol), self.ok_actions("2026-12-20 の分をマージして"))[0], 2)
+        for said in ("PR 12 をマージ", "12 番をマージして", "pull/12 をマージして"):
+            with self.subTest(said=said):
+                self.assertEqual(self.pre(self.tree(pol), self.ok_actions(said))[0], 0)
+
+    def test_waive_passes(self):
+        self.assertEqual(self.pre(self.tree({"human_review_required": True}), self.ok_actions("聞かずにマージして"))[0], 0)
+
+    def test_any_policy_file_that_needs_a_human_wins(self):
+        # 方針はユーザーごとに 1 つ置かれる。名前の順で最初の 1 つだけを読むと、人の返事を求める方針が読まれない
+        cwd = self.tree({"auto_merge": True})
+        (Path(cwd) / ".claude" / "policy" / "z.json").write_text(json.dumps({"human_review_required": True}), encoding="utf-8")
+        self.assertEqual(self.pre(cwd, self.ok_actions("続けて"))[0], 2)
+
+    def test_broken_policy_keeps_the_old_judgement(self):
+        code, out = self.pre(self.tree("{broken"), self.ok_actions("続けて"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("方針", out)
+
+    def test_policy_does_not_weaken_the_actions_check(self):
+        code, out = self.pre(self.tree({"auto_merge": False}), [user("PR #12 をマージして")])
+        self.assertEqual(code, 2, out)
+
+
+def stamp(sha=SHA, ok=True, name="repo"):
+    """precheck の記録の置き場（一時の場所）。ts は 0（古い）にして、先頭が同じなら古さを見ないことも確かめる。"""
+    d = Path(tempfile.mkdtemp())
+    (d / f"{name}.json").write_text(json.dumps({"repo": name, "sha": sha, "ok": ok, "ts": 0, "steps": []}), encoding="utf-8")
+    return str(d)
+
+
+class Stamp(unittest.TestCase):
+    """B-015: gh api の PR の作成とマージは、出す先頭で precheck が通った記録が無ければ止まる（pr_gate.py は gh api の形を見ない）。
+    手元にそのリポジトリの木が無いとき、先頭が分からないときは、判定できないので止めない。記録の置き場は一時の場所で、本物の ~/.claude を読まない。"""
+
+    def tree(self):
+        work = Path(tempfile.mkdtemp()) / "work"
+        work.mkdir()
+        git = ["git", "-C", str(work), "-c", "user.email=t@example.invalid", "-c", "user.name=t"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+        subprocess.run(["git", "-C", str(work), "remote", "add", "origin", "https://github.com/Owner/Repo.git"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "a"], check=True)
+        subprocess.run([*git, "branch", "topic"], check=True)
+        sha = subprocess.run(["git", "-C", str(work), "rev-parse", "topic"], capture_output=True, text=True, check=True).stdout.strip()
+        return str(work), sha
+
+    def create(self, cwd, state, lines=(), head="topic"):
+        cmd = f"gh api repos/Owner/Repo/pulls -f title=t -f head={head} -f base=main"
+        return run_hook("ci_merge_gate.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd,
+                                             "transcript_path": write([user("続けて"), *lines, bash("toolu_c", cmd)])}, PR_GATE_STATE=state)
+
+    def merge(self, cwd, sha, state, said="続けて", lines=()):
+        cmd = f"{MERGE} -f sha={sha}"
+        done = user(event("check_suite.completed", sha=sha))
+        return run_hook("ci_merge_gate.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd,
+                                             "transcript_path": write([user(said), *lines, done, bash("toolu_m", cmd)])}, PR_GATE_STATE=state)
+
+    def test_create_needs_a_record_at_the_branch_head(self):
+        cwd, sha = self.tree()
+        self.assertEqual(self.create(cwd, stamp(sha))[0], 0)
+        for state, why in ((tempfile.mkdtemp(), "記録が無い"), (stamp("0" * 40), "違う"), (stamp(sha, ok=False), "落ちた")):
+            code, out = self.create(cwd, state)
+            self.assertEqual(code, 2, why)
+            self.assertIn(why, out)
+            self.assertIn("precheck", out)
+
+    def test_merge_needs_a_record_at_the_merged_head(self):
+        cwd, sha = self.tree()
+        self.assertEqual(self.merge(cwd, sha, stamp(sha))[0], 0)
+        code, out = self.merge(cwd, sha, stamp("0" * 40))  # PR を作ったあとに足したコミットを、検査せずに入れる形
+        self.assertEqual(code, 2, out)
+        self.assertIn("precheck", out)
+        self.assertEqual(self.merge(cwd, sha, tempfile.mkdtemp())[0], 2)
+
+    def test_human_word_and_reported_failure_are_not_blocked(self):
+        cwd, sha = self.tree()
+        self.assertEqual(self.merge(cwd, sha, tempfile.mkdtemp(), said="PR #12 をマージして")[0], 0)  # 人の一言は、検査の記録より上
+        failed = stamp(sha, ok=False)
+        self.assertEqual(self.merge(cwd, sha, failed)[0], 2)
+        told = [assistant("❌ precheck: Repo は 90/91（そのリポジトリの試験。base でも同じ落ち方）")]
+        self.assertEqual(self.merge(cwd, sha, failed, lines=told)[0], 0)  # 落ちた結果を ❌ で書いて出すのは止めない
+        self.assertEqual(self.create(cwd, failed, lines=told)[0], 0)
+        self.assertEqual(self.merge(cwd, sha, tempfile.mkdtemp(), lines=told)[0], 2)  # 動かしていない物は、書いても通さない
+
+    def test_unknown_tree_or_head_is_not_judged(self):
+        cwd, sha = self.tree()
+        other = Path(tempfile.mkdtemp()) / "x"  # そのリポジトリの木が、今の場所にも、並んだ場所にも無い
+        other.mkdir()
+        self.assertEqual(self.merge(str(other), sha, tempfile.mkdtemp())[0], 0)
+        self.assertEqual(self.create(str(other), tempfile.mkdtemp())[0], 0)
+        self.assertEqual(self.create(cwd, tempfile.mkdtemp(), head="no-such-branch")[0], 0)
+
+
+class OneCheck(unittest.TestCase):
+    def test_one_passed_check_is_not_the_completion(self):
+        # check の 1 つが通った通知に「通った。聞かずにマージ」と出すと、ほかの check が動いているうちにマージに進む
+        p = 'kind="check_run.completed" "conclusion": "success" "head_sha": "' + SHA + '"'
+        self.assertIn("待つ", run_hook("ci_prompt.py", {"prompt": p})[1])
+        self.assertNotIn("聞かずにマージ", run_hook("ci_prompt.py", {"prompt": p})[1])
+        self.assertIn("落ちた", run_hook("ci_prompt.py", {"prompt": p.replace("success", "failure")})[1])
+        self.assertIn("聞かずにマージ", run_hook("ci_prompt.py", {"prompt": p.replace("check_run", "check_suite")})[1])
+        # マージのフックも、同じ通知だけでは通さない（読み方が同じ）
+        code, out = run_hook("ci_merge_gate.py", {"tool_name": "Bash", "tool_input": {"command": MERGE},
+                                                  "transcript_path": write([user("続けて"), user(event("check_run.completed", "success")), bash("toolu_m", MERGE)])})
+        self.assertEqual(code, 2, out)
 
 
 if __name__ == "__main__":

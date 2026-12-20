@@ -262,6 +262,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/long-dev/hooks/stale_routine_gate.py",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/common-sense/hooks/defer_gate.py",
+            "timeout": 15
           }
         ]
       }
@@ -409,6 +414,11 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/actions-watch/hooks/ci_merge_gate.py",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/content-audit/hooks/push_msg_gate.py",
             "timeout": 30
           }
         ]
