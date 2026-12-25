@@ -21,7 +21,7 @@ description: リポジトリを正しく管理するとき。「リポジトリ�
 | 6 公開の精査 | 非公開の名前、メール、ID、費用、内部の場所、不快な表現が無い。スクリーンショットに写った物も | content-audit（`content-audit/scripts/audit.py` の `--tree`） | PR の前、記録を書いたあと、公開の前 |
 | 7 依存の脆弱性 | 依存の棚卸しがあり、週 1 回 OSV・CISA KEV・JVN と突き合わせている | vuln-watch（`vuln-watch/scripts/inventory.py`、`vuln-watch/scripts/scan.py`） | 週 1 回のルーティン |
 | 8 整理整頓 | 余計なファイルが追跡されていない、`.gitignore` がある、入ったブランチと実行済みの一回きりのルーティンが残っていない | tidy（`tidy/scripts/tidy_report.py`） | 月に 1 回、squash マージのあと |
-| 9 出し方 | PR の前に precheck を通し、❓ への返事のあとに作る・マージする | solo-pr-flow（verify-before-done の `precheck.py`、pr_gate.py） | PR の前、マージの前 |
+| 9 出し方 | PR の前に precheck を通し、聞かずに作ってマージする（❓ で聞くのは、方針が人の返事を求めるときと、Release とタグ） | solo-pr-flow（verify-before-done の `precheck.py`、pr_gate.py） | PR の前、マージの前 |
 | 10 バグやクラッシュ | 構文と未定義が無く、テストが通り、`--help` で起動して落ちない | code-check（`code-check/scripts/crash_check.py`。ruff、node --check、shellcheck、eslint、tsc、pytest） | 書き込みのたび（フック）、precheck、月に 1 回 |
 | 11 不具合や脆弱性 | 自分のコードに注入・eval・pickle・TLS・弱い乱数・SQL・XSS・権限・直書きの鍵が無く、依存の脆弱性が無い | code-check（`code-check/scripts/vuln_scan.py`。bandit、semgrep、ruff の S、pip-audit、npm audit） | 同上 |
 | 12 情報の扱いや漏洩 | 追跡してはいけないファイルが無く、鍵を出力せず、URL に鍵が無く、外に送る先と扱う個人情報が README に書いてある | code-check（`code-check/scripts/info_scan.py`。detect-secrets、gitleaks、secret-leak-check、content-audit） | 同上。公開の前は `--history` |

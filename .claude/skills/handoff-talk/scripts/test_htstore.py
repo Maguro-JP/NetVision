@@ -7,6 +7,7 @@
   - 同時に push しても、両方が残る（先を越された側が、取り直して積み直す）
   - 履歴のつながらない 2 つの最初のコミットでも、両方が残る（オフラインで別々に書き始めた場合）
   - push できないときは、できなかったと返し、手元に残る。リモートが戻れば、あとで送れる
+  - リポジトリの pre-push が push を止めたら、止めたのが pre-push だと 1 行で言う。リモートの拒否と通信の失敗を、pre-push のせいにしない
   - 浅い clone でも読み書きできる
   - ヘッダに改行を入れて別の項目を足す形が作れない。名乗りにセッションの ID が出ない
 """
@@ -111,6 +112,54 @@ class Store(unittest.TestCase):
         with store.lock(self.a):
             self.assertEqual(store.push(self.a), (True, ""))
         self.assertIn("talk/2026-12/kept.md", lib.hub_files(self.hub))
+
+    def hook(self, where, name: str, body: str) -> None:
+        path = Path(where) / "hooks" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+
+    def test_push_stopped_by_pre_push_says_so_in_one_line(self):
+        count = self.root / "count"
+        cases = {
+            "echo 'このブランチには push しない' >&2; echo two; exit 1": "リポジトリの pre-push が止めた: このブランチには push しない",
+            "echo 標準出力だけ; exit 1": "リポジトリの pre-push が止めた: 標準出力だけ",
+            "exit 3": "リポジトリの pre-push が止めた（フックの出力は無い）",
+            # リモートの拒否に似た文を出すフックでも、先を越されたと読み違えてやり直さない
+            "echo ' ! [rejected] main (fetch first)' >&2; echo 'error: x' >&2; exit 1": "リポジトリの pre-push が止めた: ! [rejected] main (fetch first)",
+        }
+        for i, (body, want) in enumerate(cases.items()):
+            with self.subTest(body=body):
+                count.write_text("", encoding="utf-8")
+                self.hook(self.a / ".git", "pre-push", f"echo x >> '{count}'\n{body}\n")
+                _, ok, why = store.publish(self.a, {f"talk/2026-12/h{i}.md": msg(f"h{i}", i)}, "m")
+                self.assertEqual((ok, why), (False, want))
+                self.assertEqual(count.read_text(encoding="utf-8"), "x\n")
+        self.assertEqual(lib.hub_files(self.hub), [])
+        self.assertEqual(store.unpushed(self.a), len(cases))  # 手元には残っている
+
+    def test_other_results_are_not_blamed_on_a_passing_pre_push(self):
+        self.hook(self.a / ".git", "pre-push", "echo 'フックの知らせ' >&2\nexit 0\n")
+        _, ok, why = store.publish(self.a, {"talk/2026-12/1.md": msg("1")}, "m")
+        self.assertEqual((ok, why), (True, ""))
+        # 先を越されたときは、今まで通り、取り直して積み直す
+        store.fetch(self.b)
+        store.publish(self.b, {"talk/2026-12/2.md": msg("2", 2)}, "m")
+        _, ok, why = store.publish(self.a, {"talk/2026-12/3.md": msg("3", 3)}, "m")
+        self.assertEqual((ok, why), (True, ""))
+        # リモートの側のフックが断った
+        self.hook(self.hub, "pre-receive", "echo no >&2\nexit 1\n")
+        _, ok, why = store.publish(self.a, {"talk/2026-12/4.md": msg("4", 4)}, "m")
+        self.assertFalse(ok)
+        self.assertNotIn("pre-push", why)
+        # つながらない（pre-push が止める物でも、動く前に失敗している）
+        self.hook(self.a / ".git", "pre-push", "exit 1\n")
+        lib.g(self.a, "remote", "set-url", "origin", str(self.root / "nowhere.git"))
+        with store.lock(self.a):
+            ok, why = store.push(self.a)
+        self.assertFalse(ok)
+        self.assertNotIn("pre-push", why)
+        self.assertIn("nowhere.git", why)
 
     def test_shallow_clone_can_read_and_write(self):
         store.publish(self.a, {"talk/2026-12/a.md": msg("a")}, "a")

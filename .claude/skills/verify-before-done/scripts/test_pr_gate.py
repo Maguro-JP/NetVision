@@ -29,6 +29,10 @@ class PrGate(unittest.TestCase):
         self.state = self.dir / "state"
         self.state.mkdir()
         self.t = self.dir / "t.jsonl"
+        # 聞く・聞かないは、方針（.claude/policy）で決まる。❔ の返事を見る試験は、人の返事を求める方針のリポジトリで確かめる
+        (self.dir / ".claude" / "policy").mkdir(parents=True)
+        self.policy = self.dir / ".claude" / "policy" / "p.json"
+        self.policy.write_text(json.dumps({"auto_merge": False}), encoding="utf-8")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -138,6 +142,33 @@ class PrGate(unittest.TestCase):
         self.assertEqual(self.run_hook([user("x")], "Bash", {"command": "git tag -l"})[0], 0)
         rows = [user("直して"), assistant("❓ 確認: Ciel の v1.0.0 を Release にして出します。"), user("はい")]
         self.assertEqual(self.run_hook(rows, "Bash", {"command": "gh release create v1.0.0 --notes x"})[0], 0)
+
+    def test_no_policy_or_auto_merge_does_not_ask(self):
+        # ユーザーの決まり: PR とマージは毎回聞かない。聞くのは、方針が人の返事を求めるときだけ。
+        # 毎回聞くと、自律のサイクル（long-dev、auto-dev）が、push とマージの前で毎回止まる
+        self.stamp()
+        self.stamp(repo=self.dir.name.lower())  # main への push は、置き場の名前の記録を見る
+        for policy in ({"auto_merge": True, "human_review_required": False}, "{broken", None):
+            if policy is None:
+                self.policy.unlink()
+            else:
+                self.policy.write_text(policy if isinstance(policy, str) else json.dumps(policy), encoding="utf-8")
+            with self.subTest(policy=policy):
+                self.assertEqual(self.run_hook([user("続けて")], *self.CREATE)[0], 0)
+                self.assertEqual(self.run_hook([user("続けて")], *self.MERGE)[0], 0)
+                self.assertEqual(self.run_hook([user("続けて")], "Bash", {"command": "git push origin main"})[0], 0)
+
+    def test_without_asking_the_record_and_release_rules_stay(self):
+        self.policy.unlink()
+        code, err = self.run_hook([user("続けて")], *self.CREATE)  # 聞かなくても、precheck の記録は要る
+        self.assertEqual(code, 2)
+        self.assertIn("precheck", err)
+        self.assertNotIn("確認が無い", err)
+        self.assertEqual(self.run_hook([user("続けて")], "Bash", {"command": "git push origin main"})[0], 2)
+        self.assertEqual(self.run_hook([user("続けて")], "Bash", {"command": "gh release create v1.0.0 --notes x"})[0], 2)  # Release とタグは、頼まれたときだけ
+        self.policy.write_text(json.dumps({"human_review_required": True}), encoding="utf-8")
+        self.stamp()
+        self.assertEqual(self.run_hook([user("続けて")], *self.MERGE)[0], 2)  # 方針が人の返事を求めるリポジトリは、今までどおり聞く
 
     def test_off_switch(self):
         self.assertEqual(self.run_hook([user("x")], *self.CREATE, off=True)[0], 0)

@@ -717,6 +717,39 @@ def fetch(root, timeout: float = NET_SECONDS, locked: bool = False, wait: float 
     return "ok", ""
 
 
+def hook_stopped(trace: str) -> bool:
+    """git の trace2 の記録（1 行 1 つの JSON）から、この push の pre-push が 0 以外で終わったかを読む。
+    git は、フックが止めたことを文に出さない。標準エラーの形だけで決めると、通信の途中の失敗をフックのせいにするので、終了コードを見る。
+    フックの中で動いた git も同じファイルに書くので、最初の行の sid（この push）の行だけを見る。"""
+    top, ids = None, set()
+    for line in trace.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        top = top or e.get("sid")
+        if e.get("sid") != top:
+            continue
+        if e.get("event") == "child_start" and e.get("hook_name") == "pre-push":
+            ids.add(e.get("child_id"))
+        elif e.get("event") == "child_exit" and e.get("child_id") in ids and e.get("code") != 0:
+            return True
+    return False
+
+
+def push_once(root, *args, timeout: float):
+    """git push を 1 回動かす。(終了コード, 標準エラー, pre-push が止めたときの理由)。止めたのが pre-push でなければ、理由は空。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        trace = Path(tmp) / "trace.json"
+        rc, out, err = git(root, "push", "--quiet", *args, env={"GIT_TRACE2_EVENT": str(trace.resolve())}, timeout=timeout)
+        # 記録を書かない古い git では、今まで通り git の文だけを返す
+        if rc == 0 or not trace.is_file() or not hook_stopped(trace.read_text(encoding="utf-8", errors="replace")):
+            return rc, err, ""
+    # フックの標準出力は、git の版によって、git の標準出力か標準エラーに出る
+    said = [x.strip() for x in (err + "\n" + out).splitlines() if x.strip() and not x.startswith("error: failed to push some refs to ")]
+    return rc, err, "リポジトリの pre-push が止めた" + (f": {said[0][:160]}" if said else "（フックの出力は無い）")
+
+
 def push(root, timeout: float = NET_SECONDS + 10):
     """手元の先頭を、専用のブランチに push する（lock の中で呼ぶ）。(できたか, 理由)。先を越されて拒まれたら、取り直して積み直し、RETRIES 回までやり直す。
     権限やネットワークで拒まれたときは、やり直さずに理由を返す（手元の参照には残っている）。"""
@@ -728,10 +761,12 @@ def push(root, timeout: float = NET_SECONDS + 10):
         local = rev(root, LOCAL_REF)
         if not local or local == rev(root, REMOTE_REF):
             return True, ""
-        rc, _, err = git(root, "push", "--quiet", remote, f"{local}:refs/heads/{BRANCH}", timeout=timeout)
+        rc, err, stopped = push_once(root, remote, f"{local}:refs/heads/{BRANCH}", timeout=timeout)
         if rc == 0:
             must(root, "update-ref", REMOTE_REF, local, timeout=10)
             return True, ""
+        if stopped:
+            return False, stopped
         reason = first_line(err)
         if not REJECTED.search(err):
             return False, reason
@@ -746,6 +781,8 @@ def push(root, timeout: float = NET_SECONDS + 10):
 
 def publish(root, files: dict, message: str, do_push: bool = True, timeout: float = NET_SECONDS):
     """1 回の書き込み。(コミット, push できたか, 理由)。push できなくても、コミットは手元の参照に残る。"""
+    if read_only():  # 手元の参照にもコミットを作らない（作ると、あとの本物の書き込みと一緒に push される）
+        raise StoreError("読むだけの設定（HANDOFF_TALK_READ_ONLY=1）なので、置き場に書かない")
     with lock(root):
         if not tip(root):
             fetch(root, timeout, locked=True)  # リモートに既にあれば、その上に積む。無い・取れないなら、手元で最初のコミットを作る
@@ -862,6 +899,12 @@ def spawn(args: list, cwd) -> bool:
 
 def hook_off() -> bool:
     return os.environ.get("HANDOFF_TALK_OFF") == "1"
+
+
+def read_only() -> bool:
+    """検査や計測の道具が、本物のリポジトリでフックを動かすときの設定。読む側（一覧、知らせ）はそのまま動かし、置き場には書かない。
+    HOME を一時の場所に向けても、リポジトリのリモートへの書き込みは止まらない（作り物の名乗りの引き継ぎが、検査のたびに増えた）。"""
+    return os.environ.get("HANDOFF_TALK_READ_ONLY") == "1"
 
 
 def hook_event() -> dict:

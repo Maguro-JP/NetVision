@@ -6,7 +6,8 @@
 文で書いただけでは、サイクルの途中でエージェントを立てずに親が自分で作業し、そのまま止まる。最後に機械で見る。
 
 見るのは、次が全部そろったとき。
-  1. リポジトリの根にマーカー .claude/quiet がある（auto-dev と long-dev がサイクルの始めに置き、全体を止めるときに外す）
+  1. リポジトリの根にマーカー .claude/quiet がある（auto-dev と long-dev がサイクルの始めに置き、全体を止めるときに外す）。
+     マーカーは追跡していないファイルで、コンテナが作り直されると消える。無くても、このターンを始めたのが long-dev・auto-dev を起動する一言なら見て、置き直す
   2. このターンを始めたのが、人の一言ではない物（エージェントの終わりの通知、予約の起動、ルーティンの通知）か、
      long-dev・auto-dev を起動する一言（ルーティンのプロンプトを含む）。人がほかの話をしたターンは見ない（ユーザーの一言が先）。
      人がほかの話をしたあとの、通知・wake・差し戻しで起きたターンも見ない（ユーザーが指示した作業の続き。directed で見分ける）
@@ -26,6 +27,13 @@ bug-squad の squad_gate.py がこのターンを差し戻すときは、何も�
 会話の記録の形は、Claude Code 2.1.241 の記録で確かめた（2026-12-02）。
   - 裏のエージェントを立てた結果は、toolUseResult の status が async_launched（文は「Async agent launched」で始まる）
   - 終わりは type が user の通知で、<task-notification> の中に <tool-use-id>（立てた呼び出しの ID）と <status>（completed、failed など）がある
+ルーティンの文の届き方は、Claude Code 2.1.358 の記録で確かめた（2026-12-26）。
+  - ルーティンの起動は、通知が溜まった知らせ（<task-notification> の queued-remote-notifications）でターンが始まり、
+    文は、通知を読むツール（ReadNotifications）の結果として届く。結果の toolUseResult.notifications に 1 件ずつ入り、
+    ルーティンの文は origin が trigger_fire、GitHub の通知は github_webhook。文の形の結果では、見出しの行
+    （--- Notification 1 of 1 · … · origin: scheduled trigger … ---）のあとに本文がある
+  - 一言としては届かないので、結果の中のルーティンの文を、区切りとして読む。読まないと、人がほかの一言を打ったあとのサイクルが、
+    ずっと「ユーザーが指示した作業の続き」に見えて、このフックと issue_gate.py と limit_gate.py が外れたままになる
 
 環境変数:
   AGENT_GATE_OFF=1        止める
@@ -45,8 +53,11 @@ MARKER = Path(".claude/quiet")
 SQUAD = Path(".claude/skills/bug-squad/scripts/squad.py")
 SQUAD_GATE = Path(".claude/skills/bug-squad/hooks/squad_gate.py")
 AGENT_TOOLS = ("Agent", "Task")
-# long-dev・auto-dev を起動する一言。ルーティンのプロンプトは「<owner/repo> の long-dev。」で始まる
-CYCLE = re.compile(r"の long-dev。|(?:^|\s)/(?:auto-dev|long-dev)\b|(?:auto-dev|long-dev)\s*(?:[LE]=|PR=|を(?:回|使|起動|続|再開))")
+# long-dev・auto-dev を起動する一言。ルーティンのプロンプトは「<owner/repo> の long-dev。」で始まる。
+# 間隔や指示を括弧で足した「<owner/repo> の long-dev（毎日 1 回）。」の形も、文の頭にあるときだけ起動と見る
+# （動いているルーティン 7 本のうち 5 本がこの形だった。「… の long-dev（毎日）を止めて」のような人の一言には当てない）
+CYCLE = re.compile(r"の long-dev。|\A\s*\S{1,80} の long-dev（[^（）\n]{1,300}）。"
+                   r"|(?:^|\s)/(?:auto-dev|long-dev)\b|(?:auto-dev|long-dev)\s*(?:[LE]=|PR=|を(?:回|使|起動|続|再開))")
 CHILD = re.compile(r"セッションやルーティンを作らない|親のセッションから分けた 1 本")
 NOT_HUMAN = re.compile(r"^\s*(?:Stop hook feedback|<task-notification>|<wake\b|<event\b|<system-reminder>|<local-command|<command-(?:name|message)>"
                        r"|\[Request interrupted|This session is being continued|\[SYSTEM NOTIFICATION)")
@@ -61,6 +72,10 @@ GIT_WRITE = re.compile(r"\bgit\b[^\n;|&]*?\s(?:commit|push)\b")
 CANNOT = re.compile(r"(?m)^\s*❌\s*できない")  # 止められて実装できなかったことを書いた行（❌ できない: 層の名前、試した経路）。落ちた検査を知らせる ❌ の行では通さない
 BUG_ESCAPE = re.compile(r"(?m)^\s*[❕🔵❗!✅❌🟡]\s*(?:担当|バグ)[:：]\s*\S")  # bug-squad と bug-first の通る行
 NOTE = re.compile(r"<task-notification>(.*?)</task-notification>", re.S)
+NOTIFY = "ReadNotifications"  # 通知を読むツール。ルーティンの文は、この結果として届く
+NOTE_HEAD = re.compile(r"(?m)^--- Notification \d+ of \d+ ·([^\n]*)---[ \t]*$")  # 文の形の結果の、1 件ごとの見出し
+TRAILER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)  # ルーティンの文の終わりに足される行（起動した時刻とルーティンの ID）
+FIRED = re.compile(r"This task fired at|Fired by routine")  # 一言として届いたルーティンの文に付く行
 DONE_STATES = ("completed", "failed", "killed", "stopped", "error", "cancelled", "canceled", "timeout")
 
 
@@ -79,6 +94,17 @@ def when(e: dict):
         return datetime.fromisoformat(str(e.get("timestamp", "")).replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def fired(e: dict, body: str) -> list:
+    """通知を読むツールの結果の 1 行から、ルーティンの文（予約の起動）だけを取り出す。GitHub の通知やほかのセッションの連絡は入れない
+    （PR の本文やコメントに、起動の形の語が引かれていることがある）。"""
+    tr = e.get("toolUseResult")
+    if isinstance(tr, dict) and isinstance(tr.get("notifications"), list):
+        return [TRAILER.sub("", str(n.get("content") or "")) for n in tr["notifications"]
+                if isinstance(n, dict) and re.search(r"trigger|schedul", str(n.get("origin") or ""), re.I)]
+    parts = NOTE_HEAD.split(body)  # [前書き, 見出し 1, 本文 1, 見出し 2, 本文 2, …]
+    return [TRAILER.sub("", b) for h, b in zip(parts[1::2], parts[2::2]) if "scheduled trigger" in h]
 
 
 def directed(human: bool, text: str):
@@ -104,9 +130,12 @@ def _clip(body: str) -> str:
 def scan(path: str) -> dict:
     """記録を 1 回読み、裏のエージェントの立てた・終わった、最後の起点（人の一言か通知か）、起点のあとの返答の文を集める。
     calls と results は、起点のあとのツールの呼び出し（名前、コマンド、書いたファイル）とその結果。同じ見分けでターンを見る issue_gate.py が使う。
-    directed は、いまの作業が、ユーザーの指示から続く物（True）か、サイクルの起動から続く物（False）か。どちらの区切りも無ければ None。"""
+    directed は、いまの作業が、ユーザーの指示から続く物（True）か、サイクルの起動から続く物（False）か。どちらの区切りも無ければ None。
+    routine は、いまの作業が、ルーティンの起動（予約の起動）から続く物か。long-dev でないルーティンも入る（予算のフックが、だれも頼んでいない
+    ターンを見分けるのに使う）。"""
     st = {"launch": {}, "agent_id": {}, "done": set(), "stopped_ids": set(), "start": None, "said": [], "first_human": "", "calls": [], "results": {},
-          "directed": None}
+          "directed": None, "routine": False}
+    notify = set()
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             if '"user"' not in line and '"assistant"' not in line:
@@ -134,14 +163,19 @@ def scan(path: str) -> dict:
                         st["launch"][x.get("id")] = {"at": when(e), "ok": None}
                     elif name == "TaskStop":
                         st["stopped_ids"].add(str(inp.get("task_id") or inp.get("shell_id") or ""))
+                    elif name.endswith(NOTIFY):
+                        notify.add(x.get("id"))
                 continue
             if e.get("type") != "user":
                 continue
             results = [x for x in blocks(c) if x.get("type") == "tool_result"]
+            bodies = []
             for x in results:
                 inner = x.get("content")
                 body = inner if isinstance(inner, str) else text_of(inner)
                 st["results"][x.get("tool_use_id")] = {"error": bool(x.get("is_error")), "text": _clip(body)}
+                if x.get("tool_use_id") in notify:
+                    bodies += fired(e, body)
                 row = st["launch"].get(x.get("tool_use_id"))
                 if row is None:
                     continue
@@ -150,6 +184,13 @@ def scan(path: str) -> dict:
                 m = re.search(r"agentId:\s*([A-Za-z0-9_-]+)", body)
                 if tr.get("agentId") or m:
                     st["agent_id"][x.get("tool_use_id")] = str(tr.get("agentId") or m.group(1))
+            if bodies:
+                # ルーティンの文が届いた。ここが区切り。サイクルの起動が 1 件でもあれば、それをいまの作業と見る。
+                # long-dev でないルーティンは、その回の指示として扱う（前のサイクルの続きにも、前の人の一言の続きにもしない）
+                cycle = next((b for b in bodies if CYCLE.search(b[:400])), None)
+                st["start"] = {"human": False, "text": cycle or bodies[-1]}
+                st["said"], st["calls"], st["results"] = [], [], {}
+                st["directed"], st["routine"] = cycle is None, True
             if results:
                 continue
             t = text_of(c)
@@ -168,6 +209,8 @@ def scan(path: str) -> dict:
             kind = directed(human, t)
             if kind is not None:
                 st["directed"] = kind
+            if human or FIRED.search(t):
+                st["routine"] = not human
             if human and not st["first_human"]:
                 st["first_human"] = t
     return st
@@ -216,6 +259,25 @@ def squad_gate_blocks(d: dict, root: Path) -> bool:
     return r.returncode == 2
 
 
+def remark(root: Path) -> None:
+    """サイクルの印を置き直し、.git/info/exclude に足す（足さないと、追跡していないファイルとして残り、コミットに入る）。"""
+    try:
+        (root / MARKER).parent.mkdir(parents=True, exist_ok=True)
+        (root / MARKER).write_text("long-dev\n", encoding="utf-8")
+        r = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True, timeout=10)
+        if r.returncode != 0 or not r.stdout.strip():
+            return
+        ex = Path(r.stdout.strip())
+        ex = ex if ex.is_absolute() else root / ex
+        have = ex.read_text(encoding="utf-8", errors="replace") if ex.is_file() else ""
+        if str(MARKER) not in have.splitlines():
+            ex.parent.mkdir(parents=True, exist_ok=True)
+            with ex.open("a", encoding="utf-8") as fh:
+                fh.write(("" if not have or have.endswith("\n") else "\n") + str(MARKER) + "\n")
+    except (OSError, subprocess.SubprocessError):
+        return
+
+
 def main() -> int:
     if os.environ.get("AGENT_GATE_OFF") == "1":
         return 0
@@ -227,8 +289,9 @@ def main() -> int:
         return 0
     path = d.get("transcript_path")
     root = Path.cwd()
-    if d.get("stop_hook_active") or not path or not os.path.isfile(path) or not (root / MARKER).is_file():
+    if d.get("stop_hook_active") or not path or not os.path.isfile(path):
         return 0
+    marked = (root / MARKER).is_file()
     try:
         st = scan(path)
     except OSError:
@@ -238,10 +301,16 @@ def main() -> int:
         return 0
     if st["directed"]:
         return 0  # 人がほかの話をしたターンと、その続き（通知で起きたターン）。ユーザーの一言が先
+    # 印（追跡していないファイル）は、コンテナが作り直されると消える。印が無くても、このターンを始めたのが long-dev・auto-dev を起動する一言
+    # （ルーティンの文を含む）なら、サイクルの中として見る。印だけに頼ると、作り直されたあとのサイクルでは、止まらせないフックが外れたままになる
+    if not marked and not CYCLE.search(start["text"][:2000]):
+        return 0
     last = d.get("last_assistant_message")
     said = "\n".join(st["said"]) + "\n" + (last if isinstance(last, str) else "")
     if STOPPED.search(said):
         return 0
+    if not marked:
+        remark(root)  # 止めたサイクル（上の ❌ auto-dev 停止）には、置き直さない
     reasons = " ".join(ESCAPE.findall(said))
     try:
         max_hours = max(0.1, float(os.environ.get("AGENT_GATE_MAX_HOURS", "6")))

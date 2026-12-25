@@ -28,7 +28,7 @@ placed=(); kept=(); notes=()
 [ -d "$dest/.git" ] || { echo "$dest は git リポジトリではありません" >&2; exit 1; }
 
 # --- 検査とテストのコマンドを推定する -------------------------------
-checks=(); tests=(); lang=""
+checks=(); tests=(); lang=""; pytests=""
 if [ -f "$dest/package.json" ]; then
   lang=node
   has_script() { python3 - "$dest/package.json" "$1" <<'PY'
@@ -39,11 +39,16 @@ PY
   has_script lint      && checks+=("npm run lint")
   has_script typecheck && checks+=("npm run typecheck")
   has_script test      && tests+=("npm test")
+  # Python の試験の動かし方を package.json に決めているリポジトリでは、それを使う。下の推定（pytest）で動かすと、
+  # 決めてある道具（unittest など）で通る試験が、入っていない道具のせいで落ちる
+  for name in test:py test:python; do
+    if has_script "$name"; then tests+=("npm run $name"); pytests=declared; break; fi
+  done
 fi
 if [ -f "$dest/pyproject.toml" ] || [ -f "$dest/pytest.ini" ] || [ -d "$dest/tests" ]; then
   lang="${lang:-python}"
   if [ -f "$dest/ruff.toml" ] || grep -qs '\[tool.ruff' "$dest/pyproject.toml"; then checks+=("ruff check ."); fi
-  tests+=("python3 -m pytest -q")
+  [ "$pytests" = declared ] || tests+=("python3 -m pytest -q")
 fi
 if [ -f "$dest/go.mod" ]; then
   lang="${lang:-go}"; checks+=("go vet ./..."); tests+=("go test ./...")
@@ -59,8 +64,20 @@ fi
 if [ -f "$dest/CLAUDE.md" ]; then
   kept+=("CLAUDE.md（既にある）")
   grep -q "work-style" "$dest/CLAUDE.md" || notes+=("CLAUDE.md に「作業を引き受けたら work-style を読む」が無い。手で足す")
+  # rules_sync.py は、この見出しの行が無いと何も写さずに終わる。黙っていると、決まりが入らないままになる。見分けは rules_sync.py と同じ形にする
+  python3 -c 'import re, sys; sys.exit(0 if re.search(r"^## ユーザーの決めたこと\n", open(sys.argv[1], encoding="utf-8", errors="replace").read(), re.M) else 1)' "$dest/CLAUDE.md" \
+    || notes+=("CLAUDE.md に「## ユーザーの決めたこと」の節が無い。節を足してから skill-sync の rules_sync.py --apply を掛ける（節が無いと、決まりは写らない）")
 else
   cp "$tpl/CLAUDE.md" "$dest/CLAUDE.md"; placed+=("CLAUDE.md")
+fi
+
+# --- push の手前のフック -------------------------------------------
+# handoff-talk は、専用のブランチ（claude/handoff-talk）に引き継ぎを push する。リポジトリの pre-push が、その push を止めると、
+# 引き継ぎがリモートに出ないまま続く（文書だけの push を止める pre-push で、10 日続いた）。在ることを、入れるときに知らせる
+prepush="$(cd "$dest" && git rev-parse --git-path hooks/pre-push 2>/dev/null)" || prepush=""
+case "$prepush" in /*|"") ;; *) prepush="$dest/$prepush" ;; esac
+if [ -f "$prepush" ] || [ -f "$dest/.husky/pre-push" ] || [ -f "$dest/.githooks/pre-push" ]; then
+  notes+=("pre-push のフックがある。handoff-talk が専用のブランチ（claude/handoff-talk）に出す push を止めると、引き継ぎがリモートに出ない。止められたときは「リポジトリの pre-push が止めた」と原因が出るので、専用のブランチだけを押すときは通す形に直す")
 fi
 
 # --- フック ---------------------------------------------------------

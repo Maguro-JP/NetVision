@@ -138,6 +138,54 @@ class Patterns(unittest.TestCase):
                     "db.exec('SELECT ' + x)"):
             self.assertEqual(v02("a.js", src), ["注意"], src)
 
+    def test_js_exec_of_a_regex_literal_is_not_child_process(self):
+        # 正規表現のリテラルの .exec( は RegExp の物。リテラルの中の記号を、文字列の組み立てと読んで重大にしていた（B-119）
+        head = "const { exec, execSync } = require('child_process')\n"
+        for call in (r"const item = /^\s*-\s+(.*)$/.exec(line);", "const m = /(a+)$/i.exec(line)", "while ((m = /[/'\"]+(.*)$/gm.exec(text))) {",
+                     "return /a$/.exec(`${x}`)", "const f = (s) => /a\\/b$/u.exec(s)", "/a$/.exec(x) || /b$/.exec(x)"):
+            for src in (call, head + call):
+                self.assertEqual(v02("a.js", src), [], src)
+        # 本物の exec は重大のまま。同じ行の前に正規表現の .exec( があっても、割り算とコメントの / が前にあっても見逃さない
+        for call in ("exec('rm -rf ' + p)", "exec(`rm ${p}`)", "execSync(\"rm \" + p)", "if (/^a$/.exec(p)) exec('rm -rf ' + p)",
+                     "/a/.exec(p); execSync(`rm ${p}`)", "x = a / b / exec(`rm ${p}`)", "x = a /b/g.exec(`rm ${p}`)", "cp /* a */.exec(`rm ${p}`)"):
+            self.assertEqual(v02("a.js", head + call), ["重大"], call)
+        self.assertEqual(v02("a.js", head + "const m = re.exec(line)"), ["注意"])  # 変数に入れた正規表現は、これまでの判定のまま
+
+    def test_js_exec_of_a_regex_variable_is_not_severe(self):
+        # 同じファイルで正規表現を入れた変数の .exec( は RegExp の物。引数がテンプレートや連結でも、重大にしない（重大は precheck を止める）
+        head = "const { exec } = require('child_process')\n"
+        for src in ("const re = /x/;\nconst m = re.exec(`a${x}`);", "const re = new RegExp(p)\nre.exec(a + b)", "let re: RegExp = /a/\nre.exec(`${x}`)",
+                    "var re = RegExp('a')\nwhile ((m = re.exec(s + t))) {}"):
+            self.assertEqual(v02("a.ts", src), ["注意"], src)
+            self.assertEqual(v02("a.ts", head + src), ["注意"], src)
+        # 正規表現と分からない持ち主と、child_process の物は、これまでどおり重大
+        for src in ("const cp = require('child_process')\ncp.exec(`rm ${p}`)", "const re = /x/\n" + head + "exec(`rm ${p}`)",
+                    "const re = /x/\nshell.exec(`rm ${p}`)", "const cp = /x/\ncp = require('child_process')\ncp.exec(`rm ${p}`)",
+                    "const n = a / b\n" + head + "n.exec(`rm ${p}`)"):
+            self.assertEqual(v02("a.js", src), ["重大"], src)
+
+    def test_a_long_line_ends_in_seconds(self):
+        # 1 行が数十万文字の配布物でも、数秒で終わる。間を空けて 2 つを探す型は、始まりの語の数 × 行の長さの時間がかかり、終わらなかった
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "sql.js").write_text("x=a+b;" * 60000 + "\n", encoding="utf-8")
+            (Path(d) / "sql.py").write_text("x = a + b; " * 40000 + "\n", encoding="utf-8")
+            (Path(d) / "http.js").write_text("fetch(u);" * 50000 + "\n", encoding="utf-8")
+            (Path(d) / "curl.js").write_text("curl(x);" * 50000 + "\n" + "git push x; " * 30000 + "\n", encoding="utf-8")
+            r = subprocess.run([sys.executable, "-I", str(HERE / "vuln_scan.py"), "--regex", d], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout[-300:] + r.stderr[-300:])
+        # 長い行の中でも、SQL の近くの組み立ては重大のまま。同じ行でも遠く（2,000 文字より先）の組み立ては、その SQL の物と見ない
+        pad = "x=1;" * 50000
+        self.assertIn("V10", ids(vuln_scan.scan_text("a.js", pad + "db.query('SELECT * FROM t WHERE id = ' + id);" + pad)))
+        self.assertIn("V10", ids(vuln_scan.scan_text("a.js", "const q = `SELECT * FROM t WHERE id = ${id}`")))
+        self.assertIn("V10", ids(vuln_scan.scan_text("a.py", "q = 'SELECT * FROM t WHERE id = %s' % uid")))
+        self.assertIn("V10", ids(vuln_scan.scan_text("a.py", "q = base + ' AND x = 1'; cur.execute('DELETE FROM t WHERE id = 1')")))
+        self.assertNotIn("V10", ids(vuln_scan.scan_text("a.js", "db.query('SELECT * FROM t WHERE id = ?', [id]);" + pad + "y = a + b;")))
+        self.assertNotIn("V10", ids(vuln_scan.scan_text("a.js", "db.query('SELECT * FROM t WHERE id = ?', [id])")))
+        # 間に上限を付けた型も、ふつうの行では今までどおり拾う
+        self.assertIn("V06", ids(vuln_scan.scan_text("a.py", "r = requests.get(base, params=p) or requests.get('http://api.example.jp/x')")))
+        self.assertIn("V05", ids(vuln_scan.scan_text("a.py", "os.system('curl " + "-H x " * 50 + "-k https://example.jp')")))
+        self.assertIn("V19", ids(vuln_scan.scan_text("a.py", "run('git commit -m x " + "-m y " * 50 + "--no-verify')")))
+
     def test_ignore_marker(self):
         src = "subprocess.run(cmd, sh" + "ell=True)  # code-check: ignore"
         self.assertEqual(vuln_scan.scan_text("a.py", src), [])

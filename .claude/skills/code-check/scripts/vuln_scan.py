@@ -180,11 +180,54 @@ def _js_call_args(lines, i, start) -> str:
     return "".join(out)
 
 
+# 正規表現のリテラルに続く「.」（/…/.exec( と /…/gm.exec( の前）。割り算の / と取り違えないよう、始まりの / は、式の始まる所にある物だけを見る
+JS_REGEX_DOT = re.compile(r"(?:^|[=(,:;\[!&|?{+\-*%<>~^]|\b(?:return|typeof|case|await|yield|void|in|of|else|do)\b)\s*"
+                          r"/(?![*/])(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.)*\])+/[dgimsuvy]*\s*\??\.\s*$")
+
+
+def _js_regex_names(lines) -> set:
+    """正規表現を入れた変数の名前（const re = /…/、re = new RegExp(…)、re: RegExp = …）。この名前の .exec( は RegExp の物。
+    = の直後の / は、式の始まりなので、割り算ではない。"""
+    names = set()
+    for line in lines:
+        for m in re.finditer(r"([\w$]+)\s*(?::\s*RegExp\s*)?=\s*(?:/(?![*/=])|(?:new\s+)?RegExp\s*\()", line):
+            names.add(m.group(1))
+    return names
+
+
+NEAR = 2000  # 同じ行の中で「近く」と見る文字数。ふつうの行は全体が入る
+
+
+def sev_sql(dyn: str):
+    """SQL の文の近く（同じ行の前後 NEAR 文字）に、文字列の組み立てがあれば重大。無ければ出さない。
+    1 つの型（SQL[^\n]*組み立て|組み立て[^\n]*SQL）で探すと、組み立ての数 × 行の長さの時間がかかり、1 行が数十万文字の配布物で終わらない
+    （約 40 万文字の 1 行が 120 秒で終わらなかった）。SQL の文を先に見つけて、その近くだけを見る。"""
+    sql, near = re.compile(SQL, re.I), re.compile(dyn, re.I)
+
+    def sev(lines, i, m):
+        line = lines[i]
+        while m:
+            if near.search(line, max(0, m.start() - NEAR), min(len(line), m.end() + NEAR)):
+                return "重大"
+            m = sql.search(line, m.end())
+        return None
+
+    return sev
+
+
 def sev_shell_js(lines, i, m):
     line = lines[i]
+    while JS_REGEX_DOT.search(line, max(0, m.start() - 1000), m.start()):
+        # RegExp の exec なので数えない。同じ行の後ろに本物の exec があるかもしれないので、次の呼び出しを見る
+        m = m.re.search(line, m.end())
+        if not m:
+            return None
     before = line[max(0, m.start() - 200):m.start()]  # 呼び出しの前だけ（1 行が何 MB もある配布物で遅くしない）
     args = _js_call_args(lines, i, m.end()).lstrip()  # 引数は次の行以降に続くことがある
     arg = args[:200]
+    held = re.search(r"([\w$]+)\s*\??\.\s*$", before)
+    if held and held.group(1) in _memo("js_re", lines, _js_regex_names) and held.group(1) not in _memo("js", lines, _js_cp_names):
+        return "注意"  # 同じファイルで正規表現を入れた変数の exec は RegExp の物。引数を組み立てていても（re.exec(`a${x}`)）、重大にしない
 
     def known():
         # RegExp や DB の exec と名前が同じなので、child_process の物と分かるときだけ重大にする
@@ -229,6 +272,7 @@ def sev_yaml_load(lines, i, m):
     return "重大"
 
 
+# 行の中で間を空けて 2 つを探す型は、間を {0,2000} で止める。[^\n]* と書くと、始まりの語の数 × 行の長さの時間がかかり、長い 1 行で終わらない
 PATTERNS = [
     ("V01", PY, r"\b(eval|exec)" + NONLIT, "重大", "eval/exec に文字列でない物を渡している（任意のコードの実行。B307/B102）", "ast.literal_eval か、許す値の表に置き換える"),
     ("V01", JS, r"\b(eval" + NONLIT + r"|new\s+Function\s*\()", "重大", "eval/new Function（任意のコードの実行。OWASP A03）", "JSON.parse か、許す値の表に置き換える"),
@@ -237,15 +281,15 @@ PATTERNS = [
     ("V02", JS, r"\b(exec|execSync)\s*\(\s*", sev_shell_js, "child_process.exec に組み立てた文字列を渡している（コマンドの注入。OWASP A03）", "execFile か spawn に配列で渡す"),
     ("V03", PY, r"\b(pickle|cPickle|dill|shelve)\.(load|loads)\(|\bmarshal\.loads?\(", "重大", "pickle/marshal の読み込み（細工したデータでコードが動く。B301/B302）", "json か、署名を検証した上で読む"),
     ("V04", PY, r"\byaml\.load\(", sev_yaml_load, "yaml.load に Loader の指定が無い（任意のオブジェクトの生成。B506）", "yaml.safe_load にする"),
-    ("V05", ALL, r"verify\s*=\s*False|_create_unverified_context|CERT_NONE|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[\"']?0|rejectUnauthorized\s*:\s*false|\bcurl\b[^\n]*(\s-k\b|--insecure)|\bwget\b[^\n]*--no-check-certificate|check_hostname\s*=\s*False", "重大", "TLS の検証を切っている（中間者に読まれる。B501）", "検証を戻し、自前の CA なら verify に CA の束を渡す"),
-    ("V06", ALL, r"(requests\.|fetch\(|axios\.|urlopen\(|httpx\.|http\.client|\bcurl\b|\bwget\b)[^\n]*[\"'`]http://(?!(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|example\.(com|org|net)))", "注意", "http:// で外に送っている（経路で読まれる。OWASP A02）", "https:// にする"),
+    ("V05", ALL, r"verify\s*=\s*False|_create_unverified_context|CERT_NONE|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[\"']?0|rejectUnauthorized\s*:\s*false|\bcurl\b[^\n]{0,2000}(\s-k\b|--insecure)|\bwget\b[^\n]{0,2000}--no-check-certificate|check_hostname\s*=\s*False", "重大", "TLS の検証を切っている（中間者に読まれる。B501）", "検証を戻し、自前の CA なら verify に CA の束を渡す"),
+    ("V06", ALL, r"(requests\.|fetch\(|axios\.|urlopen\(|httpx\.|http\.client|\bcurl\b|\bwget\b)[^\n]{0,2000}[\"'`]http://(?!(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|example\.(com|org|net)))", "注意", "http:// で外に送っている（経路で読まれる。OWASP A02）", "https:// にする"),
     ("V07", PY, r"\btempfile\.mktemp\(", "重大", "tempfile.mktemp（作る前に横取りされる。B306）", "tempfile.mkstemp か NamedTemporaryFile にする"),
     ("V08", PY, r"\bhashlib\.(md5|sha1)\(|\bhashlib\.new\(\s*[\"'](md5|sha1)[\"']", sev_weak_hash, "md5/sha1（衝突が作れる。B303/B324）", "パスワードは hashlib.scrypt か bcrypt、それ以外は sha256"),
     ("V08", JS, r"createHash\(\s*[\"'](md5|sha1)[\"']", sev_weak_hash, "md5/sha1（衝突が作れる。OWASP A02）", "パスワードは bcrypt か scrypt、それ以外は sha256"),
     ("V09", PY, r"\brandom\.(random|randint|choice|choices|randrange|getrandbits|uniform)\(", sev_random, "random で鍵やトークンを作っている（予測できる。B311）", "secrets.token_hex か secrets.choice にする"),
     ("V09", JS, r"\bMath\.random\(", sev_random, "Math.random で鍵やトークンを作っている（予測できる。OWASP A02）", "crypto.randomBytes か crypto.getRandomValues にする"),
-    ("V10", PY, SQL + r"[^\n]*" + DYN_PY + r"|" + DYN_PY + r"[^\n]*" + SQL, "重大", "SQL を文字列で組み立てている（SQL の注入。B608）", "プレースホルダ（?、%s、:name）と引数で渡す"),
-    ("V10", JS, SQL + r"[^\n]*" + DYN_JS + r"|" + DYN_JS + r"[^\n]*" + SQL, "重大", "SQL を文字列で組み立てている（SQL の注入。OWASP A03）", "プレースホルダと引数で渡す"),
+    ("V10", PY, SQL, sev_sql(DYN_PY), "SQL を文字列で組み立てている（SQL の注入。B608）", "プレースホルダ（?、%s、:name）と引数で渡す"),
+    ("V10", JS, SQL, sev_sql(DYN_JS), "SQL を文字列で組み立てている（SQL の注入。OWASP A03）", "プレースホルダと引数で渡す"),
     ("V11", PY, r"\.run\([^)]*debug\s*=\s*True", "重大", "debug=True で動かしている（デバッガから任意のコード。B201）", "debug は環境変数で切り替え、既定は False"),
     ("V11", PY, r"host\s*=\s*[\"']0\.0\.0\.0[\"']", "注意", "0.0.0.0 で全部の口を開いている（B104）", "127.0.0.1 にし、外に出すときだけ明示する"),
     ("V12", ALL, r"allow_origins\s*=\s*\[\s*[\"']\*[\"']|Access-Control-Allow-Origin[\"']?\s*[:,]\s*[\"']\*|origin\s*:\s*[\"']\*[\"']|CORS_ORIGIN_ALLOW_ALL\s*=\s*True", "注意", "CORS がどこからでも（OWASP A05）", "許す origin を列挙する"),
@@ -258,7 +302,7 @@ PATTERNS = [
     ("V17", PY, r"^\s*except(\s*:|\s+(Exception|BaseException)\s*:)\s*$", lambda L, i, m: "注意" if i + 1 < len(L) and re.match(r"\s*pass\s*(#.*)?$", L[i + 1]) else None, "except して pass（不具合が黙って消える。B110）", "例外を記録するか、捕まえる型を絞る"),
     ("V17", JS, r"catch\s*(\([^)]*\))?\s*\{\s*\}", "注意", "catch して何もしない（不具合が黙って消える）", "記録するか、呼び元に返す"),
     ("V18", PY, r"^\s*assert\b", sev_assert, "入力の検査を assert でしている（-O で消える。B101）", "if で検査して例外を投げる"),
-    ("V19", ALL, r"\bgit\s+(commit|push)\b[^\n]*--no-verify", "注意", "git の --no-verify（フックの検査を飛ばす）", "フックを通す。飛ばす理由があるなら 1 行書く"),
+    ("V19", ALL, r"\bgit\s+(commit|push)\b[^\n]{0,2000}--no-verify", "注意", "git の --no-verify（フックの検査を飛ばす）", "フックを通す。飛ばす理由があるなら 1 行書く"),
     ("V20", ALL, r"(?<![A-Za-z0-9])(password|passwd|pwd|secret|api_key|apikey|token|private_key)\s*[:=]\s*[\"'](?!\s*[\"']|<|\{|\$\{|\$|%|xxx|your[_-]|example|changeme|dummy|test|placeholder|none|null|redacted|\*)[^\"'\n]{6,}[\"']", "重大", "鍵やパスワードをコードに直書きしている（B105/B106）", "環境変数か鍵の保管庫から読む。すでに push していればローテート"),
     ("V21", PY, XML_PARSE, sev_xml_parse, "細工した XML を読む（外部実体や巨大な展開で落ちる、漏れる。B313〜B319）", "defusedxml を使う"),
     ("V22", PY, r"\b(requests|httpx)\.(get|post|put|patch|delete|head|options|request)\(", sev_no_timeout, "timeout の無い HTTP の呼び出し（相手が返さないと止まる。B113）", "timeout を渡す"),

@@ -174,7 +174,7 @@ CI が流している lint は、`scripts/ci_lint.py` が `.github/workflows` �
 流さないと、手元の precheck は通るのに PR の CI が落ちる。分かれ目でも同じコマンドを流し、増えた指摘だけで落とすので、main がもともと赤くても進める。
 ツールが無ければ「飛ばした（ツールが無い）」と出し、通ったことにしない。workflow に無くても、`[tool.ruff]` か `ruff.toml` があれば `ruff check .` を流す。
 手で選んで動かすと抜けて、出したあとに間違いが分かる。precheck は、あるものだけを順に動かし、結果と HEAD を
-`~/.claude/state/pr-gate/<repo>.json` に残す。`hooks/pr_gate.py`（PreToolUse）が、その記録の無い PR の作成・マージ・main への push を止める。手順は `solo-pr-flow` の「出す前の検証」。
+`~/.claude/state/pr-gate/<repo>.json` に残す。`hooks/pr_gate.py`（PreToolUse）が、その記録の無い PR の作成と main への push を止める。マージと Release・タグのときは、pr_gate.py は記録を見ない（マージのときの手元の HEAD は PR の先頭とは限らず、Release のときの HEAD は squash のコミットで、検査した先頭と違う）。マージの前の記録は、actions-watch の `ci_merge_gate.py` が、PR の先頭（マージに付けた sha、根拠にした通知の先頭、記録の中で読んだ PR の先頭）で見る。❓ の返事を見るのは、そのリポジトリの方針（`.claude/policy`）が `auto_merge: false` か `human_review_required: true` のときと、Release とタグだけ（毎回聞くと、自律のサイクルが、push とマージの前で毎回止まる）。手順は `solo-pr-flow` の「出す前の検証」。
 検証が通れば許可は取らない。許可を取る（❓ を出して返事を待つ）のは、方針で `auto_merge` が false か `human_review_required` が true のとき、他の人が関わっているとき、Release とタグ、取り返しのつかない操作だけ。
 そのときの返事は、❓ を出した直後の一言だけを数える。別の話のあとでは、もう一度 ❓ を出す。
 頼まれていない Release やタグの作成も止める。テストは `scripts/test_pr_gate.py` と `scripts/test_precheck.py`。`PR_GATE_OFF=1` で止まる。

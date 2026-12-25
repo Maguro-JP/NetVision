@@ -191,6 +191,33 @@ class Hooks(unittest.TestCase):
         code, out, _ = lib.hook("talk_prompt.py", self.b, self.event("UserPromptSubmit", "sid-B", prompt="続けて"), self.env)
         self.assertIn("❌ 引き継ぎ: push できない（", out)
 
+    def test_read_only_setting_keeps_checks_from_writing_to_the_store(self):
+        # 検査や計測の道具（measure_hooks.py、hooks-smoke.py）は、本物のリポジトリでフックを動かす。HOME を一時の場所に向けても、
+        # リモートの置き場への書き込みは止まらず、作り物の名乗りの引き継ぎが、検査のたびに増えた。読むだけの設定で、書く経路を止める
+        env = dict(self.env, HANDOFF_TALK_READ_ONLY="1")
+        name = store.name_of("sid-B")
+        self.transcript(("Edit", {"file_path": "f.txt", "old_string": "x", "new_string": "y"}))
+        self.assertEqual(lib.hook("handoff_stop.py", self.b, self.event("Stop", "sid-B", stop_hook_active=False), env), (0, "", ""))
+        with lib.environ(env):
+            self.assertFalse(store.load_state(self.b, name).get("handoff_started"), "読むだけの設定なのに、裏の書き込みを起こした")
+
+        def local() -> str:  # 手元の置き場の先頭。ここにコミットを作ると、あとの本物の書き込みと一緒に push される
+            return lib.g(self.b, "for-each-ref", "--format=%(objectname)", "refs/handoff-talk/local")
+
+        before = local()
+        code, out, err = lib.run("handoff.py", self.b, "sid-B", "write", env=env)
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("HANDOFF_TALK_READ_ONLY", out + err)
+        code, out, err = lib.run("talk.py", self.b, "sid-B", "send", "--to", "all", "--kind", "知らせ", "--subject", "試し", "--body-file", "-",
+                                 env=env, stdin="本文\n")
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("HANDOFF_TALK_READ_ONLY", out + err)
+        self.assertEqual(local(), before, "手元の置き場にコミットを作った")
+        self.assertEqual([p for p in lib.hub_files(self.hub) if p.startswith(("handoff/", "talk/"))], [])
+        # 読む側（セッションの始めの知らせ）は、止めない
+        code, _, err = lib.hook("talk_start.py", self.b, self.event("SessionStart", "sid-B", source="startup"), env)
+        self.assertEqual(code, 0, err)
+
     def test_hooks_pass_on_broken_input_outside_repo_and_dead_remote(self):
         outside = self.root / "outside"
         outside.mkdir()

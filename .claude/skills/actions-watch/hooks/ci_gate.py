@@ -2,10 +2,11 @@
 """Stop フック: GitHub Actions の通知と、確認（❓）の順番を機械で守らせる。
 
 ユーザーの決まり: Actions は必ず通知させ、通知を受け取る。終わっていないのに確認することも、終わっているのに確認しないことも無くす。
-3 つを見る。どれかに当たれば止め、足りない 1 行だけを求める（前の行を出し直さない）。
+4 つを見る。どれかに当たれば止め、足りない 1 行だけを求める（前の行を出し直さない）。
   1. このターンで PR を作ったのに、subscribe_pr_activity を呼んでいない
   2. マージの ❓ を出しているのに、その PR の Actions の完了の通知がまだ無い（か、通知のあとに push している）
   3. Actions の完了か失敗の通知を受けたターンなのに、結果（通った・落ちた）を ✅ か ❌ で書いていない
+  4. 落ちた precheck を、数を書いて出したのに（ci_merge_gate.py が通す形）、返答に「❌ precheck:」の行を書いていない
 
 環境変数:
   ACTIONS_WATCH_OFF=1   止める
@@ -24,6 +25,7 @@ import ci_state  # noqa: E402
 # マージを頼む ❓ だけ見る。「マージの ❓ はあとで出す」のように触れるだけの行は見ない。行の終わりまで取る（「Actions は無い」が後ろに来る）
 MERGE_Q = re.compile(r"^[❔❓?][^\n]*(マージ(して|し、|する|を|可)|merge (it|this|the pr)|マージしてよい)[^\n]*", re.M | re.I)
 NO_ACTIONS = re.compile(r"Actions\s*(は|が)\s*無い|Actions\s*(は|が)\s*ない")
+PRECHECK_NG = re.compile(r"^\s*❌[^\n]*precheck", re.M | re.I)
 RESULT = re.compile(r"[❕🔵❗!✅❌🟡★].*(Actions|チェック|check).*(通った|通りました|落ちた|落ちました|失敗|成功|green|red)", re.I)
 
 
@@ -98,6 +100,9 @@ def main() -> int:
     if turn_events and not RESULT.search(mine):
         e = turn_events[-1]
         reasons.append(f"Actions の通知（{e['pr']} {e['sha'][:7]} {e['status']}）を受けたのに結果を書いていない。✅ Actions: 通った か ❌ Actions: 落ちた を 1 行書き、通ったら聞かずにマージ（方針が人の返事を求めるときだけ ❓）、落ちたら ci-triage（actions-watch）")
+    # 4. 落ちた precheck を、数を書いて出したのに、結果を書いていない（ツールを呼ぶ前の文は記録に残らないので、ターンの最後の文で見る）
+    if any(a.get("ack") and a["line"] > turn["line"] for a in st["acts"]) and not PRECHECK_NG.search(mine):
+        reasons.append("落ちた precheck を、数を書いて出している。返答に「❌ precheck: <リポジトリの名前> は N/M（落ちた段と理由）」を 1 行書く（actions-watch）")
     if not reasons:
         return 0
     print(reasons[0], file=sys.stderr)
