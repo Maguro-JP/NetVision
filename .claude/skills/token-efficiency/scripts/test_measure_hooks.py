@@ -94,6 +94,19 @@ class Events(Base):
         p.write_text("import json, sys\nd = json.load(sys.stdin)\n" + body, encoding="utf-8")
         return f"{sys.executable} {p}"
 
+    def test_hooks_are_told_not_to_write_to_shared_places(self):
+        # 測る道具は、本物のリポジトリでフックを動かす。HOME を一時の場所に向けても、リポジトリのリモートへの書き込み（handoff-talk の
+        # 引き継ぎ）は止まらず、検査のたびに、作り物の名乗りの引き継ぎが本物の置き場に増えた。動かすフックの全部に、書かない設定を渡す
+        seen = self.dir / "seen.txt"
+        body = "import os\nopen(%r, 'a', encoding='utf-8').write(os.environ.get('HANDOFF_TALK_READ_ONLY', '無い') + '\\n')\n" % str(seen)
+        s = self.settings({ev: [{"hooks": [{"type": "command", "command": self.hook(f"probe_{ev}", body)}]}]
+                           for ev in ("SessionStart", "UserPromptSubmit", "Stop")})
+        r = self.measure(s)
+        self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
+        got = seen.read_text(encoding="utf-8").split() if seen.exists() else []
+        self.assertTrue(got, "フックが 1 回も動いていない")
+        self.assertEqual(set(got), {"1"}, got)
+
     def test_post_tool_use_and_stop_are_measured_with_samples(self):
         say = "print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': 'あ' * %d}}))\n"
         s = self.settings({

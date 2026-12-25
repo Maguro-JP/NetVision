@@ -191,6 +191,33 @@ class Weakened(Case):
         lines = [user("直して")] + edit + bash("python3 app/a.py && git commit -q -m 'コミットに --no-verify を使わない'", "b1") + [say("★ a: 直しました。")]
         self.assertEqual(self.gate(lines)[0], 0)
 
+    def test_text_fed_to_other_programs_is_not_a_call_from_the_shell(self):
+        # 試験に書いた入力の文字列（git commit … --no-verify）を、python3 に渡す heredoc で書いたら、検査を飛ばした呼び出しと読んで差し戻した。
+        # 引用符の数が合わない文（インチの印、アポストロフィ）が前にあると、引用の中を空にする読み方では、文字列が外に出る
+        edit = self.write("app/a.py", CLEAN, CLEAN + "\n\nX = 1\n")
+        ran = bash("python3 app/a.py", "b0")
+        passes = {
+            "python3 に渡す heredoc の中の文字列": "python3 - <<'PY'\n# 3.5\" の入力\ns = \"git commit -q -m x --no-verify\"\nprint(s)\nPY",
+            "cat で書く文書の中の例": "cat > notes.md <<'EOF'\nit's: git commit -q -m fix --no-verify は使わない\nnpx jest -u も使わない\nEOF",
+            "コミットメッセージの heredoc": "git commit -q -F - <<'MSG'\ngit push --no-verify をやめる\nMSG",
+        }
+        for name, cmd in passes.items():
+            with self.subTest(name):
+                self.assertEqual(self.gate([user("直して")] + edit + ran + bash(cmd, "b1") + [say("★ a: 直しました。")])[0], 0)
+        stops = {
+            "行の途中の git commit": "cd app && git commit -q -m fix --no-verify",
+            "-C を付けた push": "git -C /tmp/r push --no-verify origin main",
+            "bash に渡す heredoc の中": "bash <<'EOF'\ngit commit -q -m fix --no-verify\nEOF",
+            "heredoc のあとの行": "cat > notes.md <<'EOF'\nメモ\nEOF\ngit commit -q -m fix --no-verify",
+        }
+        for name, cmd in stops.items():
+            with self.subTest(name):
+                code, out = self.gate([user("直して")] + edit + ran + bash(cmd, "b1") + [say("★ a: 直しました。")])
+                self.assertEqual(code, 2)
+                self.assertIn("--no-verify", out)
+        fed = "bash <<'EOF'\nnpx jest -u\nEOF"
+        self.assertIn("スナップショット", self.gate([user("直して")] + edit + bash(fed, "b1") + [say("★ a: 直しました。")])[1])
+
     def test_hook_registration_removed(self):
         hook = '          {\n            "command": "run.sh .claude/skills/x/hooks/%s.py"\n          }'
         settings = '{\n  "hooks": {\n    "Stop": [\n      {\n        "hooks": [\n%s\n        ]\n      }\n    ]\n  }\n}\n'

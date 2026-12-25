@@ -43,7 +43,7 @@ Agent の途中の出力が親の文脈に乗らないこと、待っている�
 
 | 何 | すること |
 |---|---|
-| `hooks/background_first.py` | PreToolUse。長いコマンドを `run_in_background` 無しで呼んだら止める（exit 2。裏に出して出力をファイルに書くよう求める）。このターンのツール呼び出しが 12 回を超えるごとに、残りを裏に出して 🔵 で終えるよう知らせる。24 回からは、独立した残りを子のセッションに分ける（`fanout.py plan`）よう知らせる。`BACKGROUND_FIRST_OFF=1` で止める、`BACKGROUND_FIRST_EVERY=N` で間隔を変える |
+| `hooks/background_first.py` | PreToolUse。長いコマンドを `run_in_background` 無しで呼んだら止める（exit 2。裏に出して出力をファイルに書くよう求める）。このターンのツール呼び出しが 12 回を超えるごとに、残りを裏に出して 🔵 で終えるよう知らせる。24 回からは、独立した残りを子のセッションに分ける（`fanout.py plan`）よう知らせる。`BACKGROUND_FIRST_OFF=1` で止める、`BACKGROUND_FIRST_EVERY=N` で間隔を変える 自律のサイクル（印 `.claude/quiet` がある、通知やルーティンの文で始まったターン）では、回数の知らせを出さない（待っている人がいないのに終えさせると、サイクルが止まる） |
 | `scripts/test_background_first.py` | 作ったツール入力と transcript で、止める・通す・知らせるを確かめる |
 
 長いコマンドの表はフックの `LONG`。短いテスト 1 本（`test_*.py`）や、名前が出るだけの grep や cat は止めない。

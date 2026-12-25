@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""PreToolUse フック: PR の作成・マージ・main への push の前に、検査の記録とユーザーの確認が無ければ止める。
+"""PreToolUse フック: PR の作成・main への push の前に、検査の記録が無ければ止める。方針が人の返事を求めるときは、ユーザーの確認も見る。
 
-出したあとに間違いが分かると、直すのはユーザーになる。そこで、PR を作る前と、マージする前と、main に直接 push する前に、
+出したあとに間違いが分かると、直すのはユーザーになる。そこで、PR を作る前と、main に直接 push する前に、
 1) precheck.py が今の HEAD で通った記録（~/.claude/state/pr-gate/<repo>.json）があること、
+を確かめる。
+ユーザーの決まり: PR とマージは毎回聞かない。確認は検証で、許可を取ることではない。次のときだけ、
 2) 出す内容を ❔ で見せた直後に、ユーザーの返事があること（最後の一言が、直前の返答の ❔ への返事。「違う」「やめ」「まだ」なら無し）、
-を transcript と記録から確かめる。ユーザーが「確認なし」「聞かずに」と言ったときだけ、2) を要らない。
+も transcript から確かめる: そのリポジトリの方針（.claude/policy/*.json）が auto_merge: false か human_review_required: true のときと、Release とタグ。
+毎回 ❔ を求めると、自律のサイクル（long-dev、auto-dev）が、push とマージの前で毎回止まる。
+ユーザーが「確認なし」「聞かずに」と言ったときは、2) を要らない。
 止めるもの: mcp__github__create_pull_request、mcp__github__merge_pull_request、Bash の gh pr create / gh pr merge /
 git push で main か master を指すもの、gh release create / git tag / git push --tags（Release とタグは頼まれたときだけ）。
 
@@ -158,6 +162,29 @@ def stamp_ok(repo: str, sha: str):
     return True, ""
 
 
+def needs_human(cwd: str) -> bool:
+    """そのリポジトリの方針（.claude/policy/*.json）が、人の返事を求めているか。
+    聞くのは、方針が auto_merge: false か human_review_required: true のときだけ。
+    方針が無い・読めないときは、求めていないものとして扱う（読めないことで、毎回聞く形に戻さない）。"""
+    try:
+        r = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10)
+        top = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else Path(cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        top = Path(cwd)
+    try:
+        files = sorted((top / ".claude" / "policy").glob("*.json"))
+    except OSError:
+        return False
+    for f in files:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and (data.get("auto_merge") is False or data.get("human_review_required") is True):
+            return True
+    return False
+
+
 def main() -> int:
     if os.environ.get("PR_GATE_OFF") == "1":
         return 0
@@ -172,7 +199,10 @@ def main() -> int:
         return 0
     reasons = []
     path = d.get("transcript_path")
-    state = approval(path, keys) if path and os.path.isfile(path) else "no_question"
+    # ユーザーの決まり: PR とマージは毎回聞かない。聞くのは、方針（.claude/policy）が人の返事を求めるときと、Release とタグだけ。
+    # 方針を読まずに毎回 ❔ を求めると、自律のサイクル（long-dev、auto-dev）が、push とマージの前で毎回止まる（B-015）
+    ask = what == "Release やタグの作成" or needs_human(str(d.get("cwd") or os.getcwd()))
+    state = (approval(path, keys) if path and os.path.isfile(path) else "no_question") if ask else "approved"
     if state == "no_question":
         reasons.append(f"{what}の前にユーザーの確認が無い。出す内容（リポジトリ、ブランチ、変えたもの、HEAD）と precheck の結果を ❔ で 1 行出し、その直後の返事を待つ。返事が無いまま作らない・マージしない")
     elif state == "refused":
@@ -185,7 +215,7 @@ def main() -> int:
         if not ok:
             reasons.append(f"precheck が今の HEAD で通っていない（{why}）。`python3 .claude/skills/verify-before-done/scripts/precheck.py` を動かし、出力を ❔ に添える")
     if reasons:
-        print("\n".join(reasons) + "（ユーザーの決めたこと: PR やマージの前に必ず確認。solo-pr-flow「出す前の確認」）", file=sys.stderr)
+        print("\n".join(reasons) + "（solo-pr-flow「出す前の検証」。❔ で聞くのは、方針が人の返事を求めるときと、Release とタグだけ）", file=sys.stderr)
         return 2
     return 0
 

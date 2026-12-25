@@ -21,7 +21,14 @@
     4. 終わったエージェントで、文脈が MAX_CONTEXT を超えている（起こすと、往復のたびに全部を読み直す）
   エージェントの中（入力に agent_id がある呼び出し）
     5. 往復が MAX_ROUNDS に達したら 1 回だけ知らせ、MAX_ROUNDS + GRACE からは、報告のほかの呼び出しを止める
-    6. エージェントの中から、エージェントや子のセッションを立てる
+    6. エージェントの中から、エージェントや子のセッションを立てる（Workflow も同じ）
+  親が Workflow を呼ぶとき（1 回の呼び出しで、エージェントが何本でも立つ。立つ数は先に分からず、24 時間の数に入らない）
+    7. だれも頼んでいないターン（long-dev・auto-dev のサイクルと、ルーティンの回）では、使わせない。見分けは auto-dev の agent_gate.py の scan
+       （サイクルの起動から続く作業か、ルーティンの起動から続く作業か）。ユーザーが指示した作業と、その続きは、ここでは止めない
+    8. スクリプトの中の model と effort が、無いか、決まりの外（省くと、親と同じモデルと親のエフォートで動く）。
+       見るのは、スクリプトに書かれた model: と effort: の文字列の値だけ（変数で渡す書き方と、agent() の 1 回ごとには追わない）。
+       名前だけで呼ぶ保存済みのワークフローは、中身を読めないので、7 のときだけ止める
+    7 と 8 は、3 と同じ指定の 1 行（スクリプトのコメントに書く。名前で呼ぶときは args に入れる）があれば通す
 止めても、指示された作業は止めない。立てられないときは、親が 1 件ずつ実装を続ける。
 道具の代わりに動く小さいエージェント（agent_cost.py の EXEMPT_TYPES）は、数えない・止めない。
 会話の記録が読めない・相手の記録が見つからないときは、止めない（分からないことで、作業を止めない）。
@@ -43,6 +50,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SPEC = re.compile(r"ユーザーの指定[:：]\s*「([^」\n]{6,200})」")
+WORKFLOW = "Workflow"  # エージェントをまとめて立てるツール（Claude Code 2.1.358 のツールの定義で確かめた。入力は script、scriptPath、name、args）
+MAX_SCRIPT = 600000  # 読むスクリプトの大きさの上限（ツールの定義では、script は 524288 文字まで）
+OPT_MODEL = re.compile(r"\bmodel\s*:\s*['\"`]([^'\"`\n]{1,60})['\"`]")
+OPT_EFFORT = re.compile(r"\beffort\s*:\s*['\"`]([^'\"`\n]{1,20})['\"`]")
 NOT_HUMAN = ("<", "[SYSTEM NOTIFICATION", "[Request interrupted", "This session is being continued")
 
 
@@ -97,7 +108,7 @@ def warned_once(agent_id: str) -> bool:
 def inside(cost, transcript: str, agent_id: str, tool: str) -> int:
     if tool == "SubagentHandback":
         return 0
-    if tool in ("Agent", "Task") or tool.endswith("create_session"):
+    if tool in ("Agent", "Task", WORKFLOW) or tool.endswith("create_session"):
         return block("❌ 予算: エージェントの中からは、エージェントやセッションを立てない（立てるのは親）。自分で続けるか、残りを報告して終える")
     n = len(cost.rounds(cost.agent_path(transcript, agent_id)))
     cap, grace = cost.limit("MAX_ROUNDS"), cost.limit("GRACE")
@@ -130,6 +141,54 @@ def spawn(cost, transcript: str, inp: dict, session: bool) -> int:
     return 0
 
 
+def autonomous(transcript: str) -> bool:
+    """いまの作業が、だれも頼んでいないターン（long-dev・auto-dev のサイクルか、ルーティンの起動）から続く物か。
+    見分けは auto-dev の agent_gate.py の scan を使う。無い・読めないときは、頼まれた作業と同じに扱う（分からないことで、作業を止めない）。"""
+    try:
+        sys.path.insert(0, str(HERE.parent.parent / "auto-dev" / "hooks"))
+        import agent_gate
+        st = agent_gate.scan(transcript)
+    except Exception:  # スキルが片方だけ入っているリポジトリと、読めない記録
+        return False
+    return st.get("directed") is False or bool(st.get("routine"))
+
+
+def script_of(inp: dict) -> str:
+    """Workflow に渡したスクリプトの文。scriptPath が先（ツールの決まり）で、次が script。名前だけの呼び出しと、読めないファイルは空。"""
+    path = inp.get("scriptPath")
+    if isinstance(path, str) and path:
+        try:
+            f = Path(path)
+            return f.read_text(encoding="utf-8", errors="replace") if f.is_file() and f.stat().st_size <= MAX_SCRIPT else ""
+        except OSError:
+            return ""
+    script = inp.get("script")
+    return script if isinstance(script, str) else ""
+
+
+def workflow(cost, transcript: str, inp: dict) -> int:
+    script = script_of(inp)
+    try:
+        args = json.dumps(inp.get("args"), ensure_ascii=False) if inp.get("args") is not None else ""
+    except (TypeError, ValueError):
+        args = ""
+    said = SPEC.search(script) or SPEC.search(args)
+    if said and user_said(transcript, said.group(1).strip()):
+        return 0
+    spec = ("ユーザーがその作業に指定したときだけ、スクリプトのコメント（名前で呼ぶときは args）に「ユーザーの指定: 「ユーザーの言葉」」を 1 行入れる"
+            "（フックが会話の記録と照合する）")
+    if autonomous(transcript):
+        return block("❌ 予算: 自律のサイクルとルーティンの回では、Workflow を使わない（1 回で何本でもエージェントが立ち、予算に数えられない）。"
+                     f"Agent を予算の中で立てるか、親が 1 件ずつ実装を続ける。{spec}")
+    if not script.strip():
+        return 0  # 名前だけの呼び出しは、中身を読めない。ユーザーが指示した作業では止めない
+    models, efforts = OPT_MODEL.findall(script), OPT_EFFORT.findall(script)
+    if not (models and efforts) or any(cost.off_standard(m, "low") for m in models) or any(cost.off_standard(cost.SUB_MODEL, e) for e in efforts):
+        return block("❌ 予算: Workflow のスクリプトの agent() に、model と effort が無いか、決まりの外の値がある（省くと、親と同じモデルと親のエフォートで動く）。"
+                     f"agent() ごとに model: 'opus' と effort: 'low'（か 'medium'）を渡す。ほかの値は、{spec}")
+    return 0
+
+
 def resume(cost, transcript: str, inp: dict) -> int:
     to = str(inp.get("to") or "")
     path = cost.agent_path(transcript, to) if to and "/" not in to and ".." not in to else None
@@ -153,7 +212,7 @@ def main() -> int:
     tool = str(ev.get("tool_name") or "")
     agent_id = str(ev.get("agent_id") or "")
     session = tool.endswith("create_session")
-    if not agent_id and not session and tool not in ("Agent", "Task", "SendMessage"):
+    if not agent_id and not session and tool not in ("Agent", "Task", "SendMessage", WORKFLOW):
         return 0  # 親のほかの呼び出しは、何も読まずに通す
     transcript = str(ev.get("transcript_path") or "")
     inp = ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {}
@@ -164,6 +223,8 @@ def main() -> int:
         return inside(cost, transcript, agent_id, tool)
     if tool == "SendMessage":
         return resume(cost, transcript, inp)
+    if tool == WORKFLOW:
+        return workflow(cost, transcript, inp)
     return spawn(cost, transcript, inp, session)
 
 

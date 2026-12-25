@@ -5,6 +5,8 @@
   - long-dev・auto-dev のサイクルで、動いているエージェントが 0 本のまま終えるターンを差し戻し、1 本でも動いていれば通す
   - 人がほかの話をしたターン、マーカーの無いリポジトリ、決まった理由の「立てない」の行では通す
   - ユーザーの指示から続く作業は、通知で起きたターンでも見ない。サイクルの起動から続くターンは差し戻す
+  - ルーティンの文が、通知を読むツール（ReadNotifications）の結果として届いたときも、サイクルの起動として見る（人がほかの一言を打ったあとでも）。
+    GitHub の通知と、long-dev でないルーティンは、サイクルの起動にしない。括弧の付いた始まりの文（… の long-dev（毎日 1 回）。）も起動と見る
   - 理由が上限の「立てない」の行は、そのターンに親が実装した跡（編集、commit、push）か、止められた層を書いた ❌ の行があるときだけ通す
   - squad.py --check が 1 なら、エージェントが動いていても差し戻す（理由が停止のときと、上限で親が引き取って直したときは通す）
   - 顔ぶれに、バグ探しと改善と、担当の無い各件に 1 本ずつの担当が入り、どれも裏（run_in_background）と worktree で立つ形になっている。上限に当たっていれば 0 本で、親が自分で実装を続けると出す。上限に近いときは本数を絞るが、開発の 1 本を残す
@@ -51,6 +53,31 @@ def finished(i, status="completed"):
 
 def say(text):
     return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+
+
+TRAILER = ("\n\n<system-reminder>This task fired at Fri 2026-12-25 15:05:40 UTC. Treat this as the current date and time. "
+           "Fired by routine (trigger_id: trig_x).</system-reminder>")
+TRIGGER = "scheduled trigger (the stored prompt of a routine or task on this account)"
+GITHUB = "GitHub activity on a subscribed PR"
+
+
+def queued(label=TRIGGER):
+    """通知が溜まった知らせ。ルーティンの起動は、この行でターンが始まり、文はここには入らない（2026-12-25 の実物の記録の形）。"""
+    return {"type": "user", "origin": {"kind": "task-notification"}, "message": {"content":
+            "<task-notification>\n<task-type>queued-remote-notifications</task-type>\n<status>pending</status>\n"
+            f"<summary>1 unread notification ({label}: 1)</summary>\n</task-notification>"}}
+
+
+def notified(i, *bodies, origin="trigger_fire", structured=True):
+    """通知を読むツール（ReadNotifications）の呼び出しと結果。structured が偽なら、文の形の結果だけ（toolUseResult が無い版）。"""
+    label = TRIGGER if origin == "trigger_fire" else GITHUB
+    text = ("[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n\n"
+            + "\n\n".join(f"--- Notification {n + 1} of {len(bodies)} · id: 0000 · origin: {label} · queued at: 2026-12-25T15:05:40Z ---\n{b}"
+                           for n, b in enumerate(bodies)) + "\n\n0 notifications remain queued.")
+    row = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"toolu_n{i}", "content": text}]}}
+    if structured:
+        row["toolUseResult"] = {"notifications": [{"notification_id": "0000", "origin": origin, "content": b} for b in bodies]}
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"toolu_n{i}", "name": "ReadNotifications", "input": {}}]}}, row]
 
 
 def used(i, name, **inp):
@@ -101,7 +128,63 @@ class Gate(unittest.TestCase):
         self.assertEqual(self.gate([human(ROUTINE), finished(9), human("README の誤字を直して"), say("★ 直しました")])[0], 0)
         self.assertEqual(self.gate([human("/auto-dev E=1d"), say("★ 始めました")])[0], 2)
         (self.root / ".claude" / "quiet").unlink()
-        self.assertEqual(self.gate([human(ROUTINE), say("★")])[0], 0)
+        self.assertEqual(self.gate([human("README の誤字を直して"), say("★")])[0], 0)
+
+    def test_a_routine_read_from_the_notifications_starts_the_cycle(self):
+        # ルーティンの文は、一言としては届かず、通知を読むツールの結果として届く。人がほかの一言を打ったあとでも、ここからはサイクル。
+        # 起動と見ないと、エージェントを立てずに終えるサイクルが、ずっと「ユーザーが指示した作業の続き」として通る
+        talk = [human("README の誤字を直して"), say("★ 直しました")]
+        for structured in (True, False):
+            code, err = self.gate([*talk, queued(), *notified(1, ROUTINE + TRAILER, structured=structured), say("★ 取り込みました")])
+            self.assertEqual(code, 2, structured)
+            self.assertIn("0 本", err)
+            self.assertEqual(len(err.strip().splitlines()), 1)
+        # 立てていれば通る。起動のあとに、人がほかの話をしたターンは見ない
+        self.assertEqual(self.gate([*talk, queued(), *notified(1, ROUTINE + TRAILER), *launch(1), say("🔵 エージェント: バグ探しを裏で動かしています")])[0], 0)
+        self.assertEqual(self.gate([queued(), *notified(1, ROUTINE + TRAILER), say("★"), human("README の誤字を直して"), say("★ 直しました")])[0], 0)
+        # 印が消えていても、届いた文が起動なら、サイクルとして見て印を置き直す
+        mark = self.root / ".claude" / "quiet"
+        mark.unlink()
+        self.assertEqual(self.gate([*talk, queued(), *notified(1, ROUTINE + TRAILER), say("★ 取り込みました")])[0], 2)
+        self.assertTrue(mark.is_file())
+
+    def test_the_start_with_a_schedule_in_brackets_is_a_cycle(self):
+        # 動いているルーティンの始まりの文には、間隔や指示を括弧で足した形が多い（7 本のうち 5 本）
+        for head in ("o/r の long-dev（毎時実行）。今の時刻（JST）で次を順にやる。常に自律する。",
+                     "o/r の long-dev（毎日 1 回。ユーザーの指示「頻度を下げてよい」）。最初に確かめる。",
+                     "o/r の long-dev（毎日 09:00 日本時間、1日1周、E=1h。ユーザーの指示は「ゆっくり」）。最初に確かめる。"):
+            body = head + "\n1. 報告\n2. まとめ\n3. 開発" + TRAILER
+            self.assertEqual(self.gate([human("README の誤字を直して"), say("★"), queued(), *notified(1, body), say("★")])[0], 2, head)
+            self.assertEqual(self.gate([human(body), say("★ 始めました")])[0], 2, head)
+
+    def test_other_notifications_and_other_routines_do_not_start_a_cycle(self):
+        talk = [human("README の誤字を直して"), say("★ 直しました")]
+        # GitHub の通知（PR の本文に、起動の形の語が引かれている）は、ユーザーが指示した作業の続き
+        event = '<event source="github">check_suite completed。PR の本文: o/r の long-dev。今日の日付で次を順にやる。</event>'
+        self.assertEqual(self.gate([*talk, queued(GITHUB), *notified(1, event, origin="github_webhook"), say("✅ Actions: 通りました")])[0], 0)
+        self.assertEqual(self.gate([*talk, queued(GITHUB), *notified(1, event, origin="github_webhook", structured=False), say("✅ Actions: 通りました")])[0], 0)
+        # long-dev でないルーティン（見回り、週 1 回の手入れ）は、その回の指示。前のサイクルの続きにもしない
+        patrol = "週 1 回の見回りです。やることは下の 1〜3 だけです。\n1. 読む\n2. 調べる\n3. 報告" + TRAILER
+        self.assertEqual(self.gate([*talk, queued(), *notified(1, patrol), say("★ 新しいものは無し")])[0], 0)
+        self.assertEqual(self.gate([human(ROUTINE), *launch(1), finished(1), say("★"), queued(), *notified(2, patrol), say("★ 新しいものは無し")])[0], 0)
+        # 人の一言に、括弧の付いた言い方が出ても、起動にしない（止める・変える指示）
+        self.assertEqual(self.gate([human("o/r の long-dev（毎日）を止めて"), say("★ 止めました")])[0], 0)
+        self.assertEqual(self.gate([human("o/r の long-dev（毎時実行）の間隔を 1 日 1 回にして"), say("★ 変えました")])[0], 0)
+
+    def test_marker_lost_with_the_container_is_put_back_by_the_launch_prompt(self):
+        # コンテナが作り直されると、印（追跡していないファイル）が消える。ルーティンの文で始まったターンは、印が無くてもサイクルとして見て、印を置き直す。
+        # 印だけに頼ると、作り直されたあとのサイクルでは、エージェントを立てずに終えても差し戻されない
+        mark = self.root / ".claude" / "quiet"
+        mark.unlink()
+        code, err = self.gate([human(ROUTINE), say("★ 始めました")])
+        self.assertEqual(code, 2)
+        self.assertIn("0 本", err)
+        self.assertTrue(mark.is_file())
+        mark.unlink()
+        self.assertEqual(self.gate([human(ROUTINE), finished(9), human("README の誤字を直して"), say("★ 直しました")])[0], 0)  # 人のほかの話は見ない
+        self.assertFalse(mark.exists())
+        self.assertEqual(self.gate([human(ROUTINE), say("❌ auto-dev 停止: ユーザーが止めた")])[0], 0)  # 止めたサイクルには、印を置き直さない
+        self.assertFalse(mark.exists())
 
     def test_turns_that_continue_what_the_user_asked_pass(self):
         # ユーザーの指示から続く作業は、通知で起きたターンでも見ない（ユーザーの一言が先）

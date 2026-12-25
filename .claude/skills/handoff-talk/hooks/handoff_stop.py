@@ -79,7 +79,7 @@ def worked(transcript: str) -> bool:
 
 def main() -> int:
     import htstore as store
-    if store.hook_off():
+    if store.hook_off() or store.read_only():  # 読むだけの設定（検査や計測の道具が動かしている）では、裏の書き込みを起こさない
         return 0
     ev = store.hook_event()
     sid = ev.get("session_id")

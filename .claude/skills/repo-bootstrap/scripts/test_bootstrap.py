@@ -5,6 +5,9 @@
 戻ると、テストが落ちている間、止めた直後にまた止める。見分けは、入力の JSON の書き方（空白、改行）で変わっては
 いけないので、書き方を変えて渡す。偽のとき・読めない入力のときにテストを流さなくなると、落ちたテストを黙って
 通すので、流すことも見る。
+
+もう 1 つは、既にある CLAUDE.md に「## ユーザーの決めたこと」の節が無いことを「手でやること」に出すこと。
+節が無いと skill-sync の rules_sync.py は何も写さないので、黙っていると、決まりが入らないまま土台を置いたことになる。
 """
 
 import json
@@ -69,6 +72,130 @@ class GeneratedTestHook(unittest.TestCase):
                 code, err = self.feed(raw)
                 self.assertEqual(code, 2)
                 self.assertIn("[make test]", err)
+
+
+class InferredTests(unittest.TestCase):
+    """止まる前に走るテストのコマンドの推定。そのリポジトリが動かし方を決めていれば、それを使う。"""
+
+    def hook(self, scripts):
+        """package.json（scripts）と tests/ のあるリポジトリに土台を置き、置かれた test.sh の文を返す。"""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            repo = tmp / "repo"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, env=env)
+            (repo / "package.json").write_text(json.dumps({"name": "x", "scripts": scripts}), encoding="utf-8")
+            (repo / "tests").mkdir()
+            # 外に出ない（GeneratedTestHook と同じ）
+            (tmp / "bin").mkdir()
+            (tmp / "bin" / "gh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            (tmp / "bin" / "gh").chmod(0o755)
+            (tmp / "no-ciel").mkdir()
+            env.update(CIEL=str(tmp / "no-ciel"), PATH=str(tmp / "bin") + os.pathsep + env.get("PATH", ""))
+            r = subprocess.run(["bash", str(BOOTSTRAP), str(repo)], capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return (repo / ".claude" / "hooks" / "test.sh").read_text(encoding="utf-8")
+
+    def test_a_python_runner_declared_in_package_json_wins_over_the_guess(self):
+        # tests/ があるだけで pytest と推定し、unittest で動かすと決めてあるリポジトリの試験を、入っていない道具で落とした
+        for name in ("test:py", "test:python"):
+            with self.subTest(name):
+                text = self.hook({"test": "vitest run", name: "python3 -m unittest discover -s tests -t ."})
+                self.assertIn("out=$(npm test 2>&1)", text)
+                self.assertIn(f"out=$(npm run {name} 2>&1)", text)
+                self.assertNotIn("pytest", text)
+
+    def test_the_guess_stays_when_nothing_is_declared(self):
+        for name, scripts in {"test だけ": {"test": "vitest run"}, "似た名前": {"test": "vitest run", "test:pyramid": "node x.js"}, "scripts が空": {}}.items():
+            with self.subTest(name):
+                text = self.hook(scripts)
+                self.assertIn("out=$(python3 -m pytest -q 2>&1)", text)
+                self.assertNotIn("npm run test:py", text)
+
+
+class RulesSectionNote(unittest.TestCase):
+    NOTE = "CLAUDE.md に「## ユーザーの決めたこと」の節が無い"
+
+    def place(self, claude_md, prepare=None):
+        """CLAUDE.md（None なら無し）のあるリポジトリに土台を置き、「手でやること」から後ろと、置いたあとの CLAUDE.md を返す。
+        prepare は、土台を置く前に、リポジトリに手を入れる関数（repo を受け取る）。"""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            repo = tmp / "repo"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, env=env)
+            if claude_md is not None:
+                (repo / "CLAUDE.md").write_bytes(claude_md.encode("utf-8"))
+            if prepare:
+                prepare(repo)
+            # 外に出ない（GeneratedTestHook と同じ）
+            (tmp / "bin").mkdir()
+            (tmp / "bin" / "gh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            (tmp / "bin" / "gh").chmod(0o755)
+            (tmp / "no-ciel").mkdir()
+            env.update(CIEL=str(tmp / "no-ciel"), PATH=str(tmp / "bin") + os.pathsep + env.get("PATH", ""))
+            r = subprocess.run(["bash", str(BOOTSTRAP), str(repo)], capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("手でやること:", r.stdout)
+            return r.stdout.split("手でやること:", 1)[1], (repo / "CLAUDE.md").read_bytes().decode("utf-8")
+
+    PRE_PUSH = "pre-push のフックがある"
+
+    @staticmethod
+    def hook_at(rel, hooks_path=""):
+        """リポジトリの rel に pre-push を置く関数を返す。hooks_path があれば core.hooksPath に書く。"""
+        def prepare(repo):
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            if hooks_path:
+                subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", hooks_path], check=True)
+        return prepare
+
+    def test_tells_when_the_repo_has_a_pre_push_hook(self):
+        # 専用のブランチへの push を pre-push が止めるリポジトリで、引き継ぎが出ないまま続いた。在ることを、入れるときに知らせる
+        for name, prepare in {
+            "既定の場所": self.hook_at(".git/hooks/pre-push"),
+            "core.hooksPath の先": self.hook_at("tools/hooks/pre-push", "tools/hooks"),
+            "husky（まだ core.hooksPath が無い）": self.hook_at(".husky/pre-push"),
+            ".githooks（まだ core.hooksPath が無い）": self.hook_at(".githooks/pre-push"),
+        }.items():
+            with self.subTest(name):
+                notes, _ = self.place(None, prepare)
+                self.assertEqual(notes.count(self.PRE_PUSH), 1, notes)
+                self.assertIn("claude/handoff-talk", notes)
+
+    def test_stays_quiet_without_a_pre_push_hook(self):
+        for name, prepare in {
+            "フックが無い（見本の pre-push.sample だけ）": None,
+            "ほかのフックだけ": self.hook_at(".git/hooks/pre-commit"),
+            "core.hooksPath の先に pre-push が無い": self.hook_at("tools/hooks/pre-commit", "tools/hooks"),
+        }.items():
+            with self.subTest(name):
+                self.assertNotIn(self.PRE_PUSH, self.place(None, prepare)[0])
+
+    def test_tells_when_the_existing_claude_md_has_no_section(self):
+        # rules_sync.py が節と読まない形。どれも決まりが写らないので、知らせる
+        for name, text in {
+            "節が無い": "# 決まり\n\nwork-style を読む\n",
+            "本文に語が出るだけ": "# 決まり\n\n下の「## ユーザーの決めたこと」を見る\n",
+            "見出しの段が違う": "# 決まり\n\n### ユーザーの決めたこと\n\n- 決まり\n",
+            "見出しに続きがある": "# 決まり\n\n## ユーザーの決めたこと（追記）\n\n- 決まり\n",
+        }.items():
+            with self.subTest(name):
+                notes, after = self.place(text)
+                self.assertEqual(notes.count(self.NOTE), 1, notes)
+                self.assertIn("rules_sync.py", notes)
+                self.assertEqual(after, text)  # 在るファイルは書き換えない
+
+    def test_stays_quiet_when_the_section_is_there(self):
+        for name, text in {
+            "節がある": "# 決まり\n\n## ユーザーの決めたこと\n\n- 決まり\n\n## 次\n",
+            "節が空": "## ユーザーの決めたこと\n",
+            "改行が CRLF": "# 決まり\r\n\r\n## ユーザーの決めたこと\r\n\r\n- 決まり\r\n",
+            "CLAUDE.md を今回置いた": None,
+        }.items():
+            with self.subTest(name):
+                self.assertNotIn(self.NOTE, self.place(text)[0])
 
 
 if __name__ == "__main__":

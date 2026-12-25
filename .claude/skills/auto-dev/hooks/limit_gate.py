@@ -38,6 +38,12 @@ sys.path.insert(0, str(HERE.parent / "scripts"))
 
 # 上限で止まった知らせの形。「You've hit your weekly limit · resets Dec 11, 3pm (UTC)」（Claude Code 2.1 の文。2026-12-05 に見た）
 HIT = re.compile(r"You['’]ve hit your [\w -]{0,40}limit[^\n]{0,40}?resets?\b([^\n]{0,60})", re.I)
+# 知らせを書くのはハーネスで、形は 2 つ。終わっていない task-notification の中の文と、機械の印（error type rate_limit、HTTP 429）のある行
+BLOCK = re.compile(r"<task-notification>(.*?)</task-notification>", re.S)
+COMPLETED = re.compile(r"<status>\s*completed\s*</status>")
+MACHINE = re.compile(r"error type rate_limit|HTTP 429")
+# エージェントや別のセッションの報告（モデルが書いた文）。中に写された知らせは、このセッションの上限ではない
+AGENT_MESSAGE = re.compile(r"<agent-message\b.*?</agent-message>", re.S)
 WHEN = re.compile(r"(?:(?P<mon>[A-Z][a-z]{2})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s+)?(?P<hour>\d{1,2})(?::(?P<min>\d{2}))?\s*(?P<ap>am|pm)\s*\(UTC\)", re.I)
 MONTHS = {m: i + 1 for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
 SPAWN = re.compile(r"^(?:Agent|Task)$|create_session$")
@@ -84,6 +90,22 @@ def in_cycle(d: dict) -> bool:
         return False
 
 
+def notice(prompt: str):
+    """このセッションの作業が上限で止まった知らせ（HIT の一致）か None。
+    エージェントの報告が、ほかのセッションの古い知らせを引用しただけで、このセッションの上限を rejected と覚えた（2026-12-26）。
+    報告の中（agent-message）と、終わった（completed）task-notification の中と、機械の印の無い行の引用には当てない。"""
+    text = AGENT_MESSAGE.sub("", prompt)
+    for block in BLOCK.findall(text):
+        m = None if COMPLETED.search(block) else HIT.search(block)
+        if m:
+            return m
+    for line in BLOCK.sub("", text).splitlines():
+        m = HIT.search(line) if MACHINE.search(line) else None
+        if m:
+            return m
+    return None
+
+
 def main() -> int:
     if os.environ.get("LIMIT_GATE_OFF") == "1":
         return 0
@@ -101,7 +123,7 @@ def main() -> int:
     now = time.time()
 
     if event == "UserPromptSubmit":
-        m = HIT.search(str(d.get("prompt") or ""))
+        m = notice(str(d.get("prompt") or ""))
         if not m:
             return 0
         checkpoint.record_limit("rejected", reset_epoch(m.group(1), now), now)

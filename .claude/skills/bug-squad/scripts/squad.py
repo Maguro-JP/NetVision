@@ -151,6 +151,7 @@ def checks(root: Path, start: str) -> list:
     """そのリポジトリにある検査のコマンド。無い物は書かない（担当が存在しない物を探して止まらないように）。"""
     found = []
     for rel, cmd in ((".claude/skills/code-check/scripts/code_check.py", f"python3 .claude/skills/code-check/scripts/code_check.py --diff {start}"),
+                     (".claude/skills/no-fake/scripts/fake_scan.py", f"python3 .claude/skills/no-fake/scripts/fake_scan.py --diff {start}"),
                      (".claude/skills/secret-leak-check/scripts/scan.py", "python3 .claude/skills/secret-leak-check/scripts/scan.py --diff"),
                      (".claude/skills/content-audit/scripts/audit.py", "python3 .claude/skills/content-audit/scripts/audit.py --diff")):
         if (root / rel).is_file():
@@ -174,7 +175,9 @@ def prompt_for(b: dict, root: Path, base: str = "", now: datetime = None) -> str
     else:
         start, why = "HEAD", "今の HEAD（親の作業の上）から切ります"
     fetch = f"git fetch origin {start.split('/', 1)[1]} && " if start.startswith("origin/") else ""
-    found = checks(root, start)
+    # 検査の基は、切った時点のコミットで渡す。HEAD のままでは、担当がコミットしたあとに動かすと、差分が空になって何も見ない
+    since = (_git(root, "rev-parse", "--short=12", "HEAD") or start) if start == "HEAD" else start
+    found = checks(root, since)
     run = "、".join(f"`{c}`" for c in found) if found else "このリポジトリのテストと lint"
     ledger = root / bugs.FILE
     tool = Path(bugs.__file__).resolve()

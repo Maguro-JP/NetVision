@@ -45,6 +45,8 @@ def clean_env(home: str = "") -> dict:
         env["GIT_CONFIG_GLOBAL"] = str(gitconfig)
     env["HOME"] = home or STATE
     env["SKILL_SYNC_STALE_FETCH"] = "0"  # 測定の中で、リモートに取りに行かせない（skill-sync の stale_branch.py）
+    # HOME を変えても、リポジトリのリモートへの書き込みは止まらない。測るたびに、作り物の名乗りの引き継ぎが、本物の置き場に増えた（handoff-talk）
+    env["HANDOFF_TALK_READ_ONLY"] = "1"
     return env
 
 

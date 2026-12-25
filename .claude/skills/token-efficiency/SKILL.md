@@ -152,4 +152,4 @@ PostToolUse と Stop は、知らせと差し戻しが出る見本で 1 回動�
 
 数えるのは、Claude の文脈に入る文だけにする。`additionalContext` と、止めるフックの `reason` と標準エラーを数える。
 素の標準出力は、SessionStart と UserPromptSubmit の分だけを数え、端末に出るだけの `systemMessage` は数えない。
-測定は一時の HOME で動かし、本物の `~/.claude/state/` には書かない。テストは `scripts/test_measure_hooks.py`。
+測定は一時の HOME で動かし、本物の `~/.claude/state/` には書かない。HOME を変えても、リポジトリのリモートへの書き込みは止まらないので、リモートに書くフック（handoff-talk の引き継ぎ）には、書かない設定（`HANDOFF_TALK_READ_ONLY=1`）を渡す。テストは `scripts/test_measure_hooks.py`。

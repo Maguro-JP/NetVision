@@ -7,6 +7,8 @@
     ユーザーの指定（引用を会話の記録と照合する）の無い呼び出しを止める。道具の代わりの種類は数えない
   - 起こす: 終わっていて文脈の大きいエージェントだけを止める（動いている物、小さい物、名前で引けない相手は通す）
   - エージェントの中: 往復の上限で 1 回だけ知らせ、片付けの分を過ぎたら止める。報告は通す。中からは立てさせない
+  - Workflow（1 回で何本でも立つ）: だれも頼んでいないターン（サイクル、ルーティンの回）では止め、ユーザーが指示した作業では、
+    スクリプトの model と effort が決まりの中のときだけ通す。指定の 1 行（会話の記録と照合する）があれば、どちらも通す
 """
 
 import json
@@ -121,6 +123,68 @@ class Budget(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("3 本（上限 3）", err)
         self.assertEqual(err.count("\n"), 1)  # 差し戻しの文は 1 行
+
+    def test_workflow_is_stopped_in_unasked_turns_and_needs_the_decided_values(self):
+        def human(text):
+            return {"type": "user", "origin": {"kind": "human"}, "timestamp": iso(self.now), "message": {"content": text}}
+
+        def routine(body):  # ルーティンの文は、通知を読むツールの結果として届く（2026-12-25 の実物の記録の形）
+            return [{"type": "user", "origin": {"kind": "task-notification"}, "message": {"content":
+                     "<task-notification>\n<task-type>queued-remote-notifications</task-type>\n<status>pending</status>\n</task-notification>"}},
+                    assistant("mn", self.now, blocks=[{"type": "tool_use", "id": "tn", "name": "ReadNotifications", "input": {}}]),
+                    {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tn", "content": "x"}]},
+                     "toolUseResult": {"notifications": [{"origin": "trigger_fire", "content": body}]}}]
+
+        good = "export const meta = {name: 'x', description: 'y'}\nconst r = await agent('調べる', {model: 'opus', effort: 'low'})\nreturn r"
+        bare = "export const meta = {name: 'x', description: 'y'}\nconst r = await agent('調べる')\nreturn r"
+        top = "export const meta = {name: 'x', description: 'y'}\nconst r = await agent('調べる', {model: 'fable', effort: 'max'})\nreturn r"
+        mixed = good + "\nawait agent('確かめる', {model: 'opus', effort: 'high'})"
+        asked = "// ユーザーの指定: 「ワークフローで全部調べて」\n"
+
+        # だれも頼んでいないターンでは、決まりの中の値でも止める（立つ数を数えられない）
+        cycles = {"ルーティンのサイクル": [human("README の誤字を直して"), *routine("o/r の long-dev（毎時実行）。今の時刻で次を順にやる。")],
+                  "long-dev でないルーティン": [human("README の誤字を直して"), *routine("週 1 回の見回りです。1. 読む 2. 報告")],
+                  "起動の一言": [human("/long-dev")]}
+        for name, rows in cycles.items():
+            self.write(self.tp, rows)
+            code, err = self.hook("Workflow", {"script": good})
+            self.assertEqual(code, 2, name)
+            self.assertIn("Workflow", err)
+            self.assertEqual(len(err.strip().splitlines()), 1)
+            self.assertEqual(self.hook("Workflow", {"name": "saved"})[0], 2, name)
+            # 引用が AI の文やスクリプトにしか無いときは、指定にならない
+            self.assertEqual(self.hook("Workflow", {"script": asked + good})[0], 2, name)
+        # ユーザーが、その作業に Workflow を指定していれば、サイクルの中でも通す
+        self.write(self.tp, [human("ワークフローで全部調べて"), *routine("o/r の long-dev。今日の日付で次を順にやる。")])
+        self.assertEqual(self.hook("Workflow", {"script": asked + top})[0], 0)
+        self.assertEqual(self.hook("Workflow", {"script": top})[0], 2)
+        # 名前で呼ぶ保存済みのワークフローは、スクリプトが無いので、指定の 1 行を args で渡す
+        self.assertEqual(self.hook("Workflow", {"name": "saved", "args": {"note": "ユーザーの指定: 「ワークフローで全部調べて」"}})[0], 0)
+        self.assertEqual(self.hook("Workflow", {"name": "saved", "args": {"note": "ユーザーの指定: 「言っていない言葉を書いた」"}})[0], 2)
+
+        # ユーザーが指示した作業（と、その続きの通知で起きたターン）では、止めない。model と effort の決まりだけを見る
+        self.write(self.tp, [human("この不具合を調べて"), {"type": "user", "origin": {"kind": "task-notification"}, "message": {"content":
+                             "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>"}}])
+        self.assertEqual(self.hook("Workflow", {"script": good})[0], 0)
+        self.assertEqual(self.hook("Workflow", {"name": "saved"})[0], 0)  # 名前だけの呼び出しは、中身を読めない
+        saved = self.root / "wf.js"
+        saved.write_text(good, encoding="utf-8")
+        self.assertEqual(self.hook("Workflow", {"scriptPath": str(saved)})[0], 0)
+        for name, script in (("model も effort も無い", bare), ("親より上のモデルと最大のエフォート", top), ("1 つだけ決まりの外", mixed)):
+            code, err = self.hook("Workflow", {"script": script})
+            self.assertEqual(code, 2, name)
+            self.assertIn("model", err)
+            self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertEqual(self.hook("Workflow", {"script": good.replace("'opus'", "'claude-opus-5-6'")})[0], 0)  # モデルの ID で書いても同じ
+        saved.write_text(top, encoding="utf-8")
+        self.assertEqual(self.hook("Workflow", {"scriptPath": str(saved), "script": good})[0], 2)  # scriptPath が先
+        self.write(self.tp, [human("この不具合を、ワークフローで全部調べて。サブも最大でいい")])
+        self.assertEqual(self.hook("Workflow", {"script": asked + top})[0], 0)
+
+        # エージェントの中からは立てさせない。止める設定と、記録の無い呼び出しは通す
+        self.assertEqual(self.hook("Workflow", {"script": good}, agent_id="a1")[0], 2)
+        self.env["AGENT_BUDGET_OFF"] = "1"
+        self.assertEqual(self.hook("Workflow", {"script": top})[0], 0)
 
     def test_resume_is_refused_only_for_finished_agents_with_a_large_context(self):
         self.write(self.tp, [])

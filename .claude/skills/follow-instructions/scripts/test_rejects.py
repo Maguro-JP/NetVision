@@ -97,6 +97,45 @@ class RunSh(unittest.TestCase):
                                    env=self.env(RUN=str(RUN)), timeout=30)
                 self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "out::", "err:0"))
 
+    def test_closed_stdin_is_empty_even_when_dev_null_is_a_plain_file(self):
+        # /dev/null が普通のファイルになっている環境では、捨てたつもりのシェルのエラーの文が残り、読み返すとフックの入力に混ざる。
+        # 起動役の写しの中のパスを、普通のファイルに替えて動かす（シェルが自分で開く /dev/null は、次の試験で見る）
+        null = self.dir / "null"
+        script = self.dir / "run-null.sh"
+        script.write_text(RUN.read_text(encoding="utf-8").replace("/dev/null", str(null)), encoding="utf-8")
+        closed = [("py", "hooks/echo.py 0", (0, "out::", "err:0")), ("差し戻す py", "hooks/echo.py 2 a", (2, "out::a", "err:0")),
+                  ("py ではないフック", "hooks/plain.sh 文 3", (3, "", "文"))]
+        for shell in ("sh", "bash"):
+            for name, args, want in closed:
+                with self.subTest(shell=shell, name=name):
+                    null.write_text("", encoding="utf-8")
+                    r = subprocess.run(f'{shell} "$RUN" {args} <&-', shell=True, capture_output=True, text=True, cwd=str(self.proj),
+                                       env=self.env(RUN=str(script)), timeout=30)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), want)
+            for name, said in (("1 行", "入力 1 行\n"), ("複数の行", "a\n\nb"), ("空", "")):  # 開いている標準入力は、そのまま届く
+                with self.subTest(shell=shell, name=name):
+                    self.assertEqual(self.run_sh("hooks/echo.py", "0", script=script, stdin=said, shell=shell), (0, f"out:{said}:", f"err:{len(said)}"))
+
+    def test_closed_stdin_is_empty_when_the_real_dev_null_is_replaced(self):
+        # 中身が空のヒアドキュメントには、bash が自分で /dev/null を開く。スクリプトの中のパスを替えても見えないので、本物を替えて動かす。
+        # 替えるのは、この試験だけの mount の名前空間の中（外の /dev/null には触らない）
+        null = self.dir / "null"
+        null.write_text("", encoding="utf-8")
+        inside = ["unshare", "-r", "-m", "sh", "-c", 'mount --bind "$NULL" /dev/null && [ -f /dev/null ] || exit 99; eval "$1"', "sh"]
+        env = self.env(RUN=str(RUN), NULL=str(null))
+        try:
+            ready = subprocess.run([*inside, "exit 0"], capture_output=True, env=env, timeout=30).returncode == 0
+        except FileNotFoundError:
+            ready = False
+        if not ready:
+            self.skipTest("mount の名前空間を作れない環境")
+        for shell in ("sh", "bash"):
+            with self.subTest(shell=shell):
+                null.write_text("", encoding="utf-8")
+                r = subprocess.run([*inside, f'{shell} "$RUN" hooks/echo.py 0 <&-'], capture_output=True, text=True, cwd=str(self.proj),
+                                   env=env, timeout=30)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "out::", "err:0"))
+
     def test_large_stdin_arrives_whole(self):
         big = "あ" * 300_000  # フックの入力には、最後の返答の全文が入る
         code, out, err = self.run_sh("hooks/echo.py", "0", stdin=big)

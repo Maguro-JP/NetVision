@@ -31,7 +31,7 @@ Ciel が手元にあるなら `CIEL=/path/to/Ciel` を付けると clone を省�
 
 | 見つけたもの | 検査 | テスト |
 |---|---|---|
-| `package.json` の scripts | `npm run lint`, `npm run typecheck` | `npm test` |
+| `package.json` の scripts | `npm run lint`, `npm run typecheck` | `npm test`。`test:py` か `test:python` があれば `npm run <その名前>`（下の行の pytest の推定は使わない） |
 | `pyproject.toml`, `pytest.ini`, `tests/` | `ruff check .`（設定があれば） | `python3 -m pytest -q` |
 | `go.mod` | `go vet ./...` | `go test ./...` |
 | `Cargo.toml` | `cargo check` | `cargo test` |
@@ -45,6 +45,8 @@ Ciel が手元にあるなら `CIEL=/path/to/Ciel` を付けると clone を省�
 「置いたもの」「触らなかったもの」「手でやること」の3つに分かれて出る。
 「手でやること」は必ず読む。`.gitignore` が `.claude/` を無視している、
 `package-lock.json` がない、CI のひな形がない言語、などが出る。
+すでにある CLAUDE.md に「## ユーザーの決めたこと」の節が無いときも出る。節を足してから skill-sync の `rules_sync.py --apply` を掛ける（節が無いと、決まりは写らない）。
+pre-push のフックがあるときも出る。handoff-talk が専用のブランチ（claude/handoff-talk）に出す push を、そのフックが止めないかを見る（止められたときは、handoff-talk が原因を 1 行で出す）。
 
 ### 3. フックが動くか確かめる
 

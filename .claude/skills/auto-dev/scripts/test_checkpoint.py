@@ -195,6 +195,26 @@ class LimitGate(Base):
         self.hook({"hook_event_name": "UserPromptSubmit", "prompt": "rate_limit の扱いを直して。429 のときは待つ形にして"})
         self.assertEqual(self.hook({"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {}})[0], 0)
 
+    def test_a_quoted_notice_of_another_session_is_not_this_sessions_limit(self):
+        # エージェントの報告が、ほかのセッションの古い知らせを引用しただけで、このセッションの上限を rejected と覚え、立てる呼び出しを 1 時間止めた
+        quote = "5 本とも「You've hit your weekly limit · resets 3pm (UTC)」です。"
+        report = ('<system-reminder>Another Claude session sent a message while you were working:\n<agent-message from="a1">\n'
+                  f"[Subagent hand-back] The report follows:\n  5. 上限で止まった。get_session の status_detail は {quote}\n</agent-message>\n</system-reminder>\n")
+        done = f"<task-notification><status>completed</status><summary>Agent \"観察\" finished</summary><result>{quote}</result></task-notification>"
+        for name, prompt in {"エージェントの報告の中の引用": report + done, "終わったエージェントの結果の中の引用": done,
+                             "人が写した文（機械の印が無い）": f"ほかのセッションが止まっている。{quote} 直して"}.items():
+            with self.subTest(name):
+                self.assertEqual(self.hook({"hook_event_name": "UserPromptSubmit", "prompt": prompt}), (0, "", ""))
+                self.assertEqual(self.hook({"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {}})[0], 0)
+        # ハーネスが書いた形は、今までどおり覚える: 落ちた担当の知らせ、前に報告が付いた知らせ、機械の印のある行
+        head = "[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event.\n\n"
+        when = datetime.fromtimestamp(time.time() + 3 * 86400, timezone.utc)
+        line = f"API Error: You've hit your weekly limit · resets {when:%b} {when.day}, 3pm (UTC) (error type rate_limit, HTTP 429)"
+        for name, prompt in {"落ちた担当の知らせ": head + live_notice(), "報告のあとの知らせ": report + live_notice(), "機械の印のある行": line}.items():
+            with self.subTest(name):
+                self.run_script("limit", "allowed")
+                self.assertIn("rejected", self.hook({"hook_event_name": "UserPromptSubmit", "prompt": prompt})[1])
+
     def test_session_start_shows_the_note_once_it_exists(self):
         self.assertEqual(self.hook({"hook_event_name": "SessionStart", "source": "resume"}), (0, "", ""))
         self.run_script("save", "--task", "配布の直し", "--next", "残り 4 本に push する")

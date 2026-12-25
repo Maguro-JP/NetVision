@@ -161,6 +161,33 @@ class Prompts(Base):
             self.assertIn(want, p)
         self.assertNotIn("Fixes #", p)  # Issue の無い節には、閉じる行を書かせない
 
+    def test_prompt_names_the_checks_the_repo_has_with_a_base_that_survives_a_commit(self):
+        """担当が返す前に回す検査。そのリポジトリにある物だけを書き、見せかけの確認（fake_scan）も入れる（担当の直しを取り込んだあとに、握りつぶしの形が見つかった）。
+        基は切った時点のコミットで渡す（HEAD のままでは、担当がコミットしたあとに動かすと、差分が空になって何も見ない）。"""
+        self.ledger(("並びが逆", "重い", "未修正"))
+
+        def prompt(*args):
+            return json.loads(self.squad("--prompts", *args)[1].splitlines()[0])["prompt"]
+
+        plain = prompt()
+        self.assertNotIn("fake_scan.py", plain)  # 無い物は書かない
+        self.assertIn("このリポジトリのテストと lint", plain)
+        tools = (".claude/skills/code-check/scripts/code_check.py", ".claude/skills/no-fake/scripts/fake_scan.py")
+        for rel in tools:
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text("", encoding="utf-8")
+        git = ["git", "-C", str(self.root), "-c", "user.email=t@example.invalid", "-c", "user.name=t"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.root)], check=True)
+        subprocess.run([*git, "add", *tools], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "a"], check=True)
+        sha = subprocess.run([*git, "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        cut = prompt()
+        for want in (f"code_check.py --diff {sha}", f"fake_scan.py --diff {sha}"):
+            self.assertIn(want, cut)
+        self.assertNotIn("--diff HEAD", cut)
+        self.assertNotIn("audit.py", cut)
+        self.assertIn("fake_scan.py --diff origin/main", prompt("--base", "main"))  # 親がブランチを指定したときは、そのブランチとの分かれ目から
+
     def test_prompt_forbids_the_session_line_in_commit_messages(self):
         """担当のコミットに付いたセッションの URL の行が、取り込んだあとの push で、公開のブランチに出た。決まりを、リポジトリの文に任せず、プロンプトに書く。"""
         self.ledger(("起動しない", "致命的", "未修正"))
