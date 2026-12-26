@@ -378,6 +378,32 @@ class TestSet(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("skill", local)
 
+    def test_a_failed_step_names_the_part_this_environment_lacks(self):
+        # 試験が、差分のせいではなく、環境に依存が入っていないために落ちたとき、1 行に、無い部品の名前を出す
+        self.write(".claude/skills/a/scripts/test_need.py", "import part_not_installed_here.sub\n")
+        self.write(".claude/skills/a/scripts/test_plain.py", self.FAILING)
+        self.start()
+        r, _ = self.ran([sys.executable, "-I", str(PRECHECK), "--base", "HEAD"])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"NG\s+a/test_need\.py: .*（この環境に無い部品: part_not_installed_here）")
+        plain = [l for l in r.stdout.splitlines() if "a/test_plain.py" in l]
+        self.assertEqual(len(plain), 1, r.stdout)
+        self.assertNotIn("この環境に無い部品", plain[0])  # 普通に落ちた試験には、足さない
+
+    def test_what_the_tests_leave_in_the_temp_folder_is_removed(self):
+        # 試験が消し忘れた一時のディレクトリが、precheck のあとに残らない（残ると、回すたびにディスクに溜まる）
+        self.write(".claude/skills/a/scripts/test_leave.py", "import os, tempfile\nfrom pathlib import Path\n\n"
+                   "Path(os.environ[\"RUN_TESTS_MARK\"], \"left\").write_text(tempfile.mkdtemp(), encoding=\"utf-8\")\n")
+        self.start()
+        mark = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        env = dict(os.environ, PR_GATE_STATE=str(self.state), RUN_TESTS_MARK=str(mark))
+        r = subprocess.run([sys.executable, "-I", str(PRECHECK), "--base", "HEAD"], cwd=str(self.repo), capture_output=True, text=True,
+                           env=env, timeout=300, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        left = Path((mark / "left").read_text(encoding="utf-8"))
+        self.assertTrue(left.parent.name.startswith("precheck-"), str(left))  # 試験の一時の置き場は、precheck が用意した所になる
+        self.assertFalse(left.parent.exists(), str(left))
+
 
 if __name__ == "__main__":
     unittest.main()
