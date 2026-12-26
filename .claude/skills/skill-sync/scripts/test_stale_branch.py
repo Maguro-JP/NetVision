@@ -8,6 +8,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,17 @@ class Case(unittest.TestCase):
         self.git(self.work, "switch", "-q", "-c", "claude/DEV-x")
 
     def tearDown(self):
-        self.tmp.cleanup()
+        # フックが切り離して動かした取りに行く処理は、試験が終わったあとも、一時のリポジトリに書いていることがある
+        # （検査を並べて動かして遅いとき）。書いている最中に消すと「Directory not empty」で落ちるので、消せるまで待つ
+        for _ in range(200):
+            try:
+                shutil.rmtree(self.tmp.name)
+                break
+            except OSError:
+                if not os.path.exists(self.tmp.name):
+                    break
+                time.sleep(0.05)
+        self.tmp.cleanup()  # 待っても消せなかったときは、ここで、消せない理由を出して落ちる
 
     def git(self, cwd, *args, ok=True):
         r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, env=dict(os.environ, **GIT_ENV))

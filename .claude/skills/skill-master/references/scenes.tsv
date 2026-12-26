@@ -1,0 +1,22 @@
+# 呼び出しの場面とスキル。フック（hooks/teach.py）が、これからの呼び出しに当たる行のスキルを、まだ呼んでいないときに 1 回だけ知らせる。
+# 列（タブ区切り）: 種類、正規表現、場面、スキル（空白で区切る）
+# 種類: cmd = Bash で動かす物 1 つずつ（`&&`、`;`、`|`、改行で分け、python3 や bash の起動役・環境変数の代入・リダイレクトの先を除いた、
+#             プログラムと引数）の先頭から当てる。読むだけのコマンド（grep、cat、sed）の引数、echo の文、ヒアドキュメントの中身に名前が出ても当たらない、
+#       git = git のサブコマンドの名前（シェルの語に分けて読み、名前の全体に当てる）、file = 書くファイルの場所、tool = ツールの名前
+# 書くのは、何手もある手順を持つスキルだけ。書き込みのたびにフックが決まりを出すスキル（no-fake、code-check）と、
+# 道具を動かすだけで済む検査（scan.py、audit.py、proofread.py）は書かない（呼ばせると、文脈が増えるだけになる）。
+# 行を足す・狭めるのは、skills.py usage の「知らせたのに、呼ばれも読まれもしなかった」を見てから（週 1 回の skill-upkeep）。
+git	push	push して PR を出す	solo-pr-flow
+cmd	gh\s+pr\s+create\b|(?:gh\s+api|curl)\b(?=.*\s(?:-[fF]|--field|--raw-field|--input|-X\s*POST|--method[ =]POST)(?:[\s=]|$)).*\brepos/\S+/pulls(?:\s|$)	PR を作る	solo-pr-flow
+cmd	gh\s+pr\s+merge\b|(?:gh\s+api|curl)\b.*\bpulls/\d+/merge\b	マージ	solo-pr-flow
+cmd	\S*skill-sync/scripts/sync\.py(?:\s|$)	スキルを配る	skill-sync
+cmd	\S*(?:bug-first|bug-squad)/scripts/(?:bugs|squad)\.py(?:\s|$)	バグの帳簿	bug-first bug-squad
+cmd	\S*handoff-talk/scripts/(?:handoff|talk)\.py(?:\s|$)	引き継ぎと連絡	handoff-talk
+tool	(?:^|__)(?:create_trigger|update_trigger)$	ルーティンを作る・変える	scheduler
+tool	(?:^|__)create_session$	セッションを立てる	feedback-session
+file	\.claude/skills/[^/]+/SKILL\.md$	スキルを書く・直す	skill-audit
+file	(?:^|/)README(?:\.[a-z-]+)?\.md$	README を書く	readme-showcase
+file	(?:^|/)docs/reports/(?:daily|weekly|monthly)/	日報・週報・月報	dev-report
+file	(?:^|/)docs/reports/bugs\.md$	バグの帳簿	bug-first bug-squad
+file	(?:^|/)LESSONS\.md$	教訓を書く	lessons
+file	\.(?:tsx|jsx|vue|svelte|qml|xaml|html|css|scss)$	画面を作る	ui-design

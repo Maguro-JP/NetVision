@@ -1,0 +1,12 @@
+# 仕事の流れとスキル（地図）。左が段、右がその段で使うスキル（空白で区切る）。列の区切りはタブ。
+# skills.py map が、入っているスキルだけを段ごとに出す。地図に無いスキルは「ほか」に出る。
+# スキルを足したら、当たる段に名前を足す（足さなくても「ほか」に出て、scripts/validate.sh が注意で言う）。
+受ける	work-style prompt-from-context follow-instructions user-emotion common-sense
+作る	no-fake code-check ui-design desktop-app shared-models research-to-tech self-learn
+書く	ja-proofread user-terms readme-showcase docs-upkeep dev-report
+出す	verify-before-done solo-pr-flow actions-watch ci-triage secret-leak-check content-audit workspace-policy
+直す	bug-first bug-squad lessons
+自律で回す	auto-dev long-dev finish-first scheduler background-first token-efficiency pending patrol
+並べて進める	feedback-session session-watch work-together handoff-talk
+リポジトリを保つ	repo-bootstrap repo-management tidy vuln-watch
+スキルを保つ	skill-master skill-sync skill-upkeep skill-audit skill-request
