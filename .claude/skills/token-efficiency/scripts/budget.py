@@ -10,8 +10,14 @@
   毎セッション SessionStart のフックの出力（開始・再開・圧縮のたび）
 トークンは概算（日本語は 1 文字 ≈ 1 トークン、英数は 4 文字 ≈ 1 トークンとして数える）。
 """
+import importlib.util
 import json, re, subprocess, sys
 from pathlib import Path
+
+# フックに渡す環境（置き場を一時の場所に向ける）を、測る道具（measure_hooks.py）と同じにする。1 回だけ読み込む（読み込むたびに、一時の場所が変わる）
+_spec = importlib.util.spec_from_file_location("_budget_measure_hooks", Path(__file__).resolve().parent / "measure_hooks.py")
+measure_hooks = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(measure_hooks)
 
 LIMIT_DESC = 300   # description の目安。発動の語だけなら足りる
 
@@ -28,7 +34,8 @@ def run_hook(cmd: str, cwd: Path) -> int:
     try:
         for _ in range(2):
             r = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=20,  # code-check: ignore 固定の文字列（ユーザーの入力は入らない）
-                               input='{"session_id":"budget","prompt":"x"}')
+                               input='{"session_id":"budget","prompt":"x"}',
+                               env=measure_hooks.clean_env())  # 測った回の行を、本物の記録（~/.claude/state）に書かせない
             out = r.stdout
     except (subprocess.TimeoutExpired, OSError):
         return -1
@@ -41,7 +48,6 @@ def run_hook(cmd: str, cwd: Path) -> int:
 
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
-    rows = []
     claude_md = root / "CLAUDE.md"
     n_claude = len(claude_md.read_text(errors="replace")) if claude_md.exists() else 0
     descs = []

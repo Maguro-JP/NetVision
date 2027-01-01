@@ -156,6 +156,16 @@ class Plan(unittest.TestCase):
             self.assertEqual([t["title"] for t in tasks], ["仕組み（alpha）", "答えのある物"])
             self.assertEqual(tasks[0]["paths"], [".claude/skills/alpha", "docs/reports"])
 
+    def test_pending_without_an_answer_is_not_a_task(self):
+        # 空の「答え:」はユーザーの返事待ちで、作業にしない。手順の文の「反映済み」で、答えのある項目を外さない
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "docs" / "reports").mkdir(parents=True)
+            (root / "docs" / "reports" / "pending.md").write_text(
+                "# 判断待ち\n\n## 2026-01-01 空の答え\n- 決めてほしいこと: a\n- 答え:\n\n"
+                "## 2026-01-02 手順の文\n- 答え（2026-01-03）: 進める\n- 済んだら、この項目を「反映済み」にする\n", encoding="utf-8")
+            self.assertEqual([t["title"] for t in fanout.tasks_from_reports(root)], ["手順の文"])
+
     def test_cli_plan_writes_json_and_markdown(self):
         with tempfile.TemporaryDirectory() as d:
             j, m = Path(d) / "p.json", Path(d) / "p.md"

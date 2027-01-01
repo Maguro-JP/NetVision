@@ -46,31 +46,46 @@ def read_event() -> dict:
         return {}
 
 
-def _path_for(session_id: str) -> Path:
-    safe = "".join(c for c in str(session_id) if c.isalnum() or c in "-_")[:64] or "unknown"
-    return STATE_DIR / f"{safe}.json"
+def _safe(value: str) -> str:
+    return "".join(c for c in str(value) if c.isalnum() or c in "-_")[:64]
 
 
-def load(session_id: str) -> dict:
+def _path_for(session_id: str, agent_id: str = "") -> Path:
+    """状態の置き場。エージェントは親と別の文脈で動くので、入力に agent_id があれば、エージェントごとに分ける。"""
+    agent = _safe(agent_id or "")
+    return STATE_DIR / f"{_safe(session_id) or 'unknown'}{'.' + agent if agent else ''}.json"
+
+
+def load(session_id: str, agent_id: str = "") -> dict:
     state = json.loads(json.dumps(DEFAULT_STATE))  # deep copy
     try:
-        with _path_for(session_id).open(encoding="utf-8") as fh:
+        with _path_for(session_id, agent_id).open(encoding="utf-8") as fh:
             state.update(json.load(fh))
     except (OSError, ValueError, TypeError):
         pass  # 状態は目安。ファイルが無い（最初のターン）、壊れている、辞書でないときは、初期値から始める
     return state
 
 
-def save(session_id: str, state: dict) -> None:
+def save(session_id: str, state: dict, agent_id: str = "") -> None:
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        target = _path_for(session_id)
+        target = _path_for(session_id, agent_id)
         tmp = target.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
             json.dump(state, fh)
         os.replace(tmp, target)
     except (OSError, TypeError, ValueError):
         pass  # 書けなくても会話は止めない。失うのは次の知らせ 1 回分
+
+
+def forget_read(session_id: str, path: str, agent_id: str = "") -> None:
+    """編集されたファイルの読み込みの記録を、同じセッションのほかの文脈（親とほかのエージェント）からも外す。
+    外さないと、ほかの文脈が変わった中身を読み直したときに「変わっていない」と知らせてしまう。"""
+    agents = [f.name.split(".")[1] for f in STATE_DIR.glob(f"{_safe(session_id) or 'unknown'}.*.json")]
+    for other in {"", *agents} - {_safe(agent_id or "")}:
+        state = load(session_id, other)
+        if state["reads"].pop(path, None) is not None:
+            save(session_id, state, other)
 
 
 def prune_old_state() -> None:

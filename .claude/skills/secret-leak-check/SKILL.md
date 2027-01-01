@@ -36,13 +36,13 @@ description: 機密情報が漏れていないか調べるとき。「秘密情�
 `scripts/scan.py` を使う。
 
 ```bash
-scripts/scan.py --tree              # 作業ツリー
-scripts/scan.py --diff              # 未コミットの変更
-scripts/scan.py --diff main..HEAD   # 範囲を指定
-scripts/scan.py --history           # 全コミットの履歴
+.claude/skills/secret-leak-check/scripts/scan.py --tree              # 作業ツリー
+.claude/skills/secret-leak-check/scripts/scan.py --diff              # 未コミットの変更
+.claude/skills/secret-leak-check/scripts/scan.py --diff main..HEAD   # 範囲を指定
+.claude/skills/secret-leak-check/scripts/scan.py --history           # 全コミットの履歴
 ```
 
-検出があれば終了コード 1。深刻度は `high`（ほぼ確実に本物の形式）と
+検出があれば終了コード 1。git が失敗して読めなかったとき（無い範囲、リポジトリの外）は終了コード 3 で、「検出なし」とは出さない。深刻度は `high`（ほぼ確実に本物の形式）と
 `medium`（要確認。高エントロピーな値など）。
 
 対象のリポジトリに独自の検証スクリプトがあるなら、それも併せて動かす。

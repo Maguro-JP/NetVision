@@ -243,6 +243,13 @@ class Gate(unittest.TestCase):
         code, out = self.stop([user(event("workflow_run.completed", "failure")), assistant("❌ Actions: PR #12 は落ちました。ci-triage で見ます。")])
         self.assertEqual(code, 0, out)
 
+    def test_a_cancelled_run_is_reported_as_cancelled(self):
+        # 取り消された実行の通知でも、結果の行は要る。「落ちた」と書かせない（失敗ではない。ci-triage）
+        head = [user(event("check_suite.completed", "cancelled"))]
+        self.assertEqual(self.stop(head + [assistant("🔵 通知を読みました。")])[0], 2)
+        code, out = self.stop(head + [assistant("❌ Actions: PR #12 の実行は取り消されました。")])
+        self.assertEqual(code, 0, out)
+
     def test_stop_hook_active_passes(self):
         code, _ = run_hook("ci_gate.py", {"transcript_path": write([user("x"), assistant("❓ PR #12 をマージ")]), "stop_hook_active": True})
         self.assertEqual(code, 0)
@@ -501,10 +508,21 @@ class MergeForms(unittest.TestCase):
 
 
 class Prompt(unittest.TestCase):
-    def test_cancelled_is_announced_as_failed(self):
+    def test_cancelled_is_announced_as_cancelled_and_never_as_passed(self):
+        # 取り消された実行は、失敗ではない（ci-triage「cancelled を失敗として報告しない」）。通ったとも知らせない（マージさせない）
         code, out = run_hook("ci_prompt.py", {"prompt": 'kind="check_suite.completed" "conclusion": "cancelled"'})
-        self.assertIn("落ちた", out)
-        self.assertNotIn("通った", out)
+        self.assertIn("取り消された", out)
+        self.assertIn("マージも ❓ もしない", out)
+        for word in ("落ちた", "通った", "聞かずにマージ"):
+            self.assertNotIn(word, out)
+        # check の 1 つが取り消された通知も、同じに知らせる（「ほかの check を待つ」にしない）
+        self.assertIn("取り消された", run_hook("ci_prompt.py", {"prompt": 'kind="check_run.completed" "conclusion": "cancelled"'})[1])
+        # 落ちた実行と一緒に届いたら、落ちた通知として知らせる
+        both = 'kind="check_suite.completed" "conclusion": "cancelled" kind="check_suite.completed" "conclusion": "failure"'
+        self.assertIn("落ちた通知", run_hook("ci_prompt.py", {"prompt": both})[1])
+        # 通った実行と一緒に届いたら、今の先頭の結果で書かせる（通った側を、取り消されたと書かせない）
+        mixed = 'kind="check_suite.completed" "conclusion": "cancelled" kind="check_suite.completed" "conclusion": "success"'
+        self.assertIn("今の先頭", run_hook("ci_prompt.py", {"prompt": mixed})[1])
 
     def ask(self, prompt):
         code, out = run_hook("ci_prompt.py", {"prompt": prompt})
@@ -616,6 +634,70 @@ class Policy(unittest.TestCase):
         self.assertEqual(code, 2, out)
 
 
+class GhPrMerge(unittest.TestCase):
+    """手元の端末の形（gh pr merge）と、マージの予約（auto-merge）も、gh api のマージと同じに判定する。
+    pr_gate.py は、gh pr merge には人の返事しか見ないので、ここで見ないと、Actions の通った通知も precheck の記録も無いまま、マージできた。"""
+
+    PASSED = [user("続けて"), user(event("check_suite.completed"))]
+
+    def pre(self, cmd, lines=None):
+        lines = [user("続けて")] if lines is None else lines
+        return run_hook("ci_merge_gate.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "transcript_path": write(lines + [bash("toolu_m", cmd)])})
+
+    def test_every_spelling_of_gh_pr_merge_is_judged(self):
+        spellings = ("gh pr merge 12 --squash -R Owner/Repo", "gh pr merge 12 -s -d --repo Owner/Repo", "gh pr merge --squash --repo=Owner/Repo 12",
+                     "gh pr merge https://github.com/Owner/Repo/pull/12 --merge", 'gh pr merge 12 -R Owner/Repo --squash -t "a b" -b "c d"',
+                     "cd /srv/x && gh pr merge 12 --rebase -ROwner/Repo", "gh pr merge 12 --auto --squash -R Owner/Repo",
+                     "bash <<'EOF'\ngh pr merge 12 --squash -R Owner/Repo\nEOF")
+        for cmd in spellings:
+            code, out = self.pre(cmd)  # 通知が無いので、どの書き方でも止まる
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("PR #12", out)
+            self.assertEqual(len(out.strip().splitlines()), 1, out)
+            self.assertEqual(self.pre(cmd, self.PASSED)[0], 0, cmd)  # 通った通知があれば、同じ書き方で通る
+        # ほかのリポジトリの、同じ番号の PR の通知は、根拠にしない
+        other = [user("続けて"), user(event("check_suite.completed", pr="Owner/Other#12"))]
+        self.assertEqual(self.pre("gh pr merge 12 --squash -R Owner/Repo", other)[0], 2)
+
+    def test_what_is_not_a_merge_passes(self):
+        # マージでない gh pr の呼び出し、予約を外す呼び出し、文の中に出てくるだけの語、ファイルに書く文は、止めない
+        for cmd in ("gh pr view 12 -R Owner/Repo", "gh pr checks 12", "gh pr list --state open", "gh pr merge --help", "gh pr merge 12 --disable-auto -R Owner/Repo",
+                    'echo "gh pr merge 12 --squash"', "git commit -m 'gh pr merge の形を見る'", "grep -rn 'gh pr merge' docs",
+                    "cat > notes.md <<'EOF'\ngh pr merge <n> --squash --auto\nEOF"):
+            self.assertEqual(self.pre(cmd)[0], 0, cmd)
+
+    def test_a_merge_whose_number_cannot_be_read_is_stopped(self):
+        # 番号を書かない形（今のブランチの PR）、ブランチの名前、変数は、どの PR か読めないので、通知と照らせない
+        for cmd in ("gh pr merge --squash", "gh pr merge topic --squash -R Owner/Repo", "gh pr merge $N --squash", 'gh pr merge "$(gh pr view --json number -q .number)" -s'):
+            code, out = self.pre(cmd, self.PASSED)
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("そのまま書く", out)
+            self.assertEqual(len(out.strip().splitlines()), 1)
+
+    def test_a_push_before_or_two_merges_in_one_command_are_stopped(self):
+        for cmd in ("git push origin HEAD && gh pr merge 12 --squash -R Owner/Repo", "gh pr merge 12 -s -R Owner/Repo; gh pr merge 13 -s -R Owner/Repo",
+                    f"{MERGE} && gh pr merge 13 -s -R Owner/Repo"):
+            code, out = self.pre(cmd, self.PASSED)
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("1 つのコマンドに並べない", out)
+        self.assertEqual(self.pre("gh pr merge 12 --squash -R Owner/Repo && git fetch -q origin main", self.PASSED)[0], 0)
+
+    def test_reserving_a_merge_is_judged_as_a_merge(self):
+        # マージの予約は、GitHub があとで自分でマージする。通った通知を読む前に予約すると、結果を読まないままマージされる
+        for cmd in ("gh api -X PUT repos/Owner/Repo/pulls/12/ccr/auto_merge -f merge_method=squash", "gh api repos/Owner/Repo/pulls/12/ccr/auto_merge -f merge_method=squash"):
+            code, out = self.pre(cmd)
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("PR #12", out)
+            self.assertEqual(self.pre(cmd, self.PASSED)[0], 0, cmd)
+        code, out = self.pre("gh api -X PUT repos/Owner/Repo/pulls/$N/ccr/auto_merge", self.PASSED)  # 番号を読めない予約
+        self.assertEqual(code, 2, out)
+        self.assertIn("そのまま書く", out)
+        # 予約の様子を読む、予約を取り消す、ほかの行き先（下書きを外す）は、マージではない
+        for cmd in ("gh api repos/Owner/Repo/pulls/12/ccr/auto_merge", "gh api -X DELETE repos/Owner/Repo/pulls/12/ccr/auto_merge",
+                    "gh api -X PUT repos/Owner/Repo/pulls/12/ccr/ready_for_review"):
+            self.assertEqual(self.pre(cmd)[0], 0, cmd)
+
+
 def stamp(sha=SHA, ok=True, name="repo", steps=()):
     """precheck の記録の置き場（一時の場所）。ts は 0（古い）にして、先頭が同じなら古さを見ないことも確かめる。"""
     d = Path(tempfile.mkdtemp())
@@ -665,6 +747,28 @@ class Stamp(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("precheck", out)
         self.assertEqual(self.merge(cwd, sha, tempfile.mkdtemp())[0], 2)
+
+    def test_gh_pr_merge_needs_the_event_and_a_record_at_the_head(self):
+        # 手元の端末の形。リポジトリは、書いていなければ今の木の origin で決め、先頭は --match-head-commit か、根拠にした通知の先頭で見る
+        cwd, sha = self.tree()
+
+        def go(cmd, state, lines=()):
+            return run_hook("ci_merge_gate.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd,
+                                                 "transcript_path": write([user("続けて"), *lines, bash("toolu_m", cmd)])}, PR_GATE_STATE=state)
+
+        done = user(event("check_suite.completed", sha=sha))
+        code, out = go("gh pr merge 12 --squash", stamp(sha))  # 通知が無い
+        self.assertEqual(code, 2, out)
+        self.assertIn("PR #12", out)
+        self.assertIn("--match-head-commit", out)
+        for cmd in ("gh pr merge 12 --squash", f"gh pr merge 12 --squash --match-head-commit {sha}"):
+            self.assertEqual(go(cmd, stamp(sha), [done])[0], 0, cmd)
+            code, out = go(cmd, stamp("0" * 40), [done])  # PR を作ったあとに足したコミットを、検査せずに入れる形
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("precheck", out)
+            self.assertEqual(go(cmd, tempfile.mkdtemp(), [done])[0], 2, cmd)
+        # ほかのリポジトリの通知は、この木の PR の根拠にしない
+        self.assertEqual(go("gh pr merge 12 --squash", stamp(sha), [user(event("check_suite.completed", sha=sha, pr="Owner/Other#12"))])[0], 2)
 
     def test_a_merge_without_the_head_is_checked_at_the_notified_or_read_head(self):
         # マージに先頭を書かなくても、根拠にした通知の先頭か、記録の中で読んだ PR の先頭で、precheck の記録を見る

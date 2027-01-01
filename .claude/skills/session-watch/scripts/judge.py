@@ -28,7 +28,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-LIMIT = re.compile(r"weekly limit|rate limit|rejected|上限", re.I)
+# 上限の文は、週の上限のほかに「You've hit your 5-hour limit」の形でも届く（2027-01-02 に get_session で見た）
+LIMIT = re.compile(r"weekly limit|rate limit|usage limit|hit your [^\n.·]{0,40}limit|rejected|上限", re.I)
 LIMIT_DAYS = 8  # 週の上限が戻る 7 日に 1 日足した。これより長く止まっていて、起こすルーティンが無ければ、もう動かない
 # PR を作る・マージする・main に push する確認は、ユーザーの ❓ への返事でしか進まない（pr_gate）。催促しても動かないので待つ
 PR_WAIT = re.compile(r"\bPRs?\b|マージ|\bmerge\b|\bpush\b|\bmain\b|リリース|\brelease\b|タグ", re.I)

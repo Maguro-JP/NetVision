@@ -239,9 +239,11 @@ class Table(unittest.TestCase):
         rows = followup_gate.rows(followup_gate.TABLE.read_text(encoding="utf-8"))
         self.assertTrue(rows)
         row = next(r for r in rows if r["name"] == "マージ")
-        for text in (MERGE + ' {"pullNumber": 3}', "gh pr merge 12 --squash", "cd repo && gh pr merge 12 --squash --delete-branch"):
+        for text in (MERGE + ' {"pullNumber": 3}', "gh pr merge 12 --squash", "cd repo && gh pr merge 12 --squash --delete-branch",
+                     "cd /r && gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=squash -f sha=abc"):  # 今のマージの経路（B-137）
             self.assertTrue(row["did"].search(text), text)
-        for text in ("gh pr merge 12 --auto --squash", 'grep -n "gh pr merge" docs/USAGE.md', 'ToolSearch {"query": "select:mcp__github__merge_pull_request"}', "gh pr view 12"):
+        for text in ("gh pr merge 12 --auto --squash", 'grep -n "gh pr merge" docs/USAGE.md', 'ToolSearch {"query": "select:mcp__github__merge_pull_request"}', "gh pr view 12",
+                     "gh api repos/o/r/pulls/12/merge", 'grep -n "gh api -X PUT repos/o/r/pulls/12/merge" docs/USAGE.md'):
             self.assertFalse(row["did"].search(text), text)
         self.assertTrue(row["next"].search("python3 .claude/skills/skill-sync/scripts/sync.py ../app --apply"))
         self.assertFalse(row["next"].search("git pull origin main"))

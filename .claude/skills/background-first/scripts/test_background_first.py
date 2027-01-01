@@ -40,6 +40,11 @@ class BackgroundFirst(unittest.TestCase):
         self.assertEqual(long_segments("grep -n precheck.py docs/USAGE.md; cat scripts/validate.sh"), [])  # 名前が出るだけ
         self.assertEqual(long_segments("git status -sb && git diff --stat"), [])
         self.assertEqual(long_segments("sed -n 1,5p Makefile"), [])
+        # スキルのテストを全部回す道具（validate と precheck が中で呼ぶ物）は、じかに呼んでも長い（B-135）
+        self.assertTrue(long_segments("python3 scripts/run-tests.py"))
+        self.assertTrue(long_segments("cd /r && ./scripts/run-tests.py --timeout 600 > t.log 2>&1"))
+        self.assertEqual(long_segments("python3 scripts/run-tests.py --list"), [])
+        self.assertEqual(long_segments("grep -n timeout scripts/run-tests.py"), [])
         self.assertEqual(long_segments("python3 -I .claude/skills/secret-leak-check/scripts/scan.py --diff"), [])  # 速い scan.py は止めない
         self.assertTrue(long_segments("python3 -I .claude/skills/vuln-watch/scripts/scan.py --inventory i.json"))
         # 配布（sync.py --apply）は長い。決まりを写すだけの rules_sync.py と、変えない比較（--apply 無し）は 1 秒で終わるので止めない

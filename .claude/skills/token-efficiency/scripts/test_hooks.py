@@ -74,6 +74,52 @@ class StateFile(Base):
         self.assertIn("additionalContext", self.run_hook("efficiency_core").stdout)
 
 
+class AgentState(Base):
+    """エージェントは親と別の文脈で動くので、親が編集・読み込みした記録を、エージェントの無駄として数えない。"""
+
+    def tool(self, tool, path="src/a.py", name="trajectory_guard", **extra):
+        payload = {"session_id": "s1", "prompt_id": "p1", "hook_event_name": "PostToolUse", "tool_name": tool,
+                   "tool_input": {"file_path": path}, "tool_response": {}, **extra}
+        e = {k: v for k, v in os.environ.items() if not k.startswith("TOKEN_EFFICIENCY_")}
+        r = subprocess.run([sys.executable, "-I", str(HOOKS / f"{name}.py")], input=json.dumps(payload), capture_output=True,
+                           text=True, timeout=60, env=dict(e, HOME=str(self.homedir)))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        return r.stdout and json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_first_read_by_an_agent_is_not_a_reread_of_the_parents_work(self):
+        self.tool("Write")
+        self.assertEqual(self.tool("Read", agent_id="a1"), "")  # 親が書いたファイルを、初めて読む
+        self.assertEqual(self.tool("Read", agent_id="a2"), "")  # 別のエージェントも、初めて読む
+        self.assertIn("編集したばかり", self.tool("Read"))  # 親の読み直しは、今まで通り知らせる
+
+    def test_an_agents_own_reread_is_still_reported(self):
+        self.run_hook("efficiency_core")
+        self.tool("Read", agent_id="a1")
+        self.assertIn("1 ターン目に読んで", self.tool("Read", agent_id="a1"))  # ターンの番号は親のもの
+        self.assertEqual(self.tool("Read"), "")  # エージェントが読んだだけで、親は読んでいない
+        self.tool("Write", agent_id="a1")
+        self.assertIn("編集したばかり", self.tool("Read", agent_id="a1"))
+
+    def test_an_edit_in_one_context_makes_a_read_in_the_others_legitimate(self):
+        for reader, editor in (({}, {"agent_id": "a1"}), ({"agent_id": "a1"}, {}), ({"agent_id": "a1"}, {"agent_id": "a2"})):
+            self.tool("Write", **reader, path="other.py")
+            self.tool("Read", **reader, prompt_id="p2")
+            self.tool("Edit", **editor)
+            self.assertEqual(self.tool("Read", **reader, prompt_id="p2"), "", (reader, editor))  # 中身が変わったので、読み直してよい
+            self.tool("Edit", **reader)  # 次の組のために、読み込みの記録を外す
+
+    def test_long_session_id_does_not_drop_the_agent(self):
+        self.tool("Write", session_id="s" * 80)
+        self.assertEqual(self.tool("Read", session_id="s" * 80, agent_id="a1"), "")
+
+    def test_parent_file_stays_and_agents_get_their_own_in_every_hook(self):
+        for name in NAMES:
+            self.tool("Read", name=name, prompt="x", agent_id="a1", path="agent.py")
+        self.assertFalse((self.state / "s1.json").exists())  # エージェントの入力では、親の置き場に書かない
+        self.tool("Read", path="parent.py")
+        self.assertEqual(list(json.loads((self.state / "s1.json").read_text(encoding="utf-8"))["reads"]), ["parent.py"])
+
+
 class Crash(Base):
     def broken_copy(self):
         """入力を読む所で必ず落ちる _state.py を持つ、フックのコピー。"""

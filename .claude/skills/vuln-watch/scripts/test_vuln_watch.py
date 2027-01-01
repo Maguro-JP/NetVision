@@ -110,7 +110,7 @@ class Scan(unittest.TestCase):
     def test_offline_scan_uses_cache_and_reports(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            repo = make_repo(root / "src")
+            make_repo(root / "src")
             cache, state = root / "cache", root / "state"
             (cache / "vulns").mkdir(parents=True)
             # OSV の答えの写し。requests 2.25.0 に 1 件、ほかは無し
@@ -144,6 +144,7 @@ class Scan(unittest.TestCase):
             self.assertIn("悪用済み 1", r.stdout)
             md = out.read_text(encoding="utf-8")
             self.assertIn("| ★ | app | PyPI requests | 2.25.0 | 2.31.0 | 中 6.1 | 悪用済み |", md)
+            self.assertIn("控え（seen.json）が無いので", md)  # 1 回目は、控えが無い（悪用済みの一覧に載った日が新しいので、新規）
             self.assertIn("Node.js に複数の脆弱性", md)
             self.assertIn("requirements.txt | 2 |", md)  # 版が決まっていない flask と numpy
             data = json.loads(js.read_text(encoding="utf-8"))
@@ -154,6 +155,35 @@ class Scan(unittest.TestCase):
             # 2 回目は「見た」になり、新規 0
             r = subprocess.run(cmd, capture_output=True, text=True, env=env)
             self.assertIn("新規 0", r.stdout)
+            self.assertNotIn("控え（seen.json）が無いので", out.read_text(encoding="utf-8"))
+
+    def test_new_without_a_record_is_decided_by_the_dates(self):
+        # 週 1 回のルーティンは、毎回新しいセッションで回り、控え（seen.json）はコンテナと一緒に消える。
+        # 控えが無いときに全部を新規にすると、同じ脆弱性を毎回知らせる
+        today = scan.dt.date(2027, 1, 2)
+
+        def f(i, published, kev_added=""):
+            return {"repo": "app", "ecosystem": "npm", "name": "x", "id": i, "published": published, "kev_added": kev_added}
+
+        def ids(keys):
+            return {k.rsplit("|", 1)[1] for k in keys}
+
+        fs = [f("old", "2026-06-01"), f("fresh", "2026-12-30"), f("edge", "2026-12-25"), f("out", "2026-12-24"),
+              f("exploited", "2025-01-01", "2026-12-31"), f("nodate", "")]
+        self.assertEqual(ids(scan.new_of(fs, None, 7, today)), {"fresh", "edge", "exploited", "nodate"})
+        # 控えがあれば、控えに無い物が新規。空の控えは、控えが無いのとは違う（全部が新規）
+        self.assertEqual(len(scan.new_of(fs, set(), 7, today)), 6)
+        self.assertEqual(ids(scan.new_of(fs, {scan.fkey(fs[0])}, 7, today)), {"fresh", "edge", "out", "exploited", "nodate"})
+
+    def test_a_missing_record_is_told_apart_from_an_empty_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, scan.STATE = scan.STATE, Path(d)
+            try:
+                self.assertIsNone(scan.seen_set())
+                (Path(d) / "seen.json").write_text("[]", encoding="utf-8")
+                self.assertEqual(scan.seen_set(), set())
+            finally:
+                scan.STATE = old
 
 
 class Bump(unittest.TestCase):

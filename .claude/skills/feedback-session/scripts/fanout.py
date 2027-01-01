@@ -184,13 +184,25 @@ def tasks_from_reports(root: Path) -> list:
                           "paths": paths_in(cells[1] + cells[4], root), "steps": None, "source": "deliverables.md"})
     pending = root / "docs" / "reports" / "pending.md"
     if pending.is_file():
-        for sec in re.split(r"(?m)^## ", pending.read_text(encoding="utf-8"))[1:]:
-            title, _, body = sec.partition("\n")
-            if "答え" not in body or "反映済み" in body:
-                continue  # 答えの無い物はユーザーの返事待ち。反映済みは終わっている
+        # 答えの無い物はユーザーの返事待ち。反映済みは終わっている。読み方は pending の pending.py に 1 つだけ置く
+        # （「答え」の字があるかだけで見ると、空の「答え:」を答えと読み、手順の文の「反映済み」で答えのある項目を外す）
+        for s in answered_pending(pending.read_text(encoding="utf-8")):
+            title, body = s["title"], "\n".join(s["lines"])
             tasks.append({"title": re.sub(r"^\d{4}-\d{2}-\d{2}\s*", "", title).strip()[:40], "detail": " ".join(body.split())[:400],
                           "paths": paths_in(body, root), "steps": None, "source": "pending.md"})
     return tasks
+
+
+def answered_pending(text: str) -> list:
+    """答えがあって、まだ反映していない判断待ち。pending のスキルが無ければ、読めなかったと言って空を返す。"""
+    d = Path(__file__).resolve().parents[2] / "pending" / "scripts"
+    if not (d / "pending.py").is_file():
+        print("🟡 fanout: pending のスキルが無いので、判断待ち（pending.md）は読んでいません", file=sys.stderr)
+        return []
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+    import pending
+    return pending.answered_items(text)
 
 
 def overlap(a: str, b: str) -> bool:

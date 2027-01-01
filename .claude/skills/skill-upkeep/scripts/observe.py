@@ -72,6 +72,17 @@ def talk_store():
     return htstore
 
 
+def pending_count(text: str):
+    """答えの無い判断待ちの数。数え方は pending の pending.py に 1 つだけ置く。スキルが無ければ None（0 件に見せない）。"""
+    d = Path(__file__).resolve().parents[2] / "pending" / "scripts"
+    if not (d / "pending.py").is_file():
+        return None
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+    import pending
+    return len(pending.open_items(text))
+
+
 def since_epoch(since: str) -> float:
     try:
         t = dt.datetime.fromisoformat(since)
@@ -126,10 +137,8 @@ def observe(repo: Path, since: str, ciel_heads: set, fetch: bool = True) -> dict
     pending = git(repo, "show", f"{ref}:docs/reports/pending.md")
     requests = git(repo, "show", f"{ref}:docs/reports/skill-requests.md")
     requests_open = sum(1 for s in re.split(r"^(?=## )", requests, flags=re.M) if s.startswith("## ") and not re.search(r"^- 状態: (?:対応済み|見送り)", s, re.M))
-    sections = [s for s in re.split(r"^(?=## )", pending, flags=re.M) if s.startswith("## ")]
-    open_items = [s for s in sections if not re.search(r"^- 答え|答え[:：（(]|反映済み", s, re.M)]
     return {"repo": repo.name, "branch": branch, "commits": len(subjects), "merges": merges, **kinds,
-            "lessons_extra": extra, "pending_open": len(open_items), "requests_open": requests_open}
+            "lessons_extra": extra, "pending_open": pending_count(pending), "requests_open": requests_open}
 
 
 def main() -> int:
@@ -161,7 +170,7 @@ def main() -> int:
         except Exception:  # 連絡を読めなくても、ほかの列は出す
             o["talk"] = None
         rows.append(o)
-        print(f"| {o['repo']} | {o['branch']} | {o['commits']} | {o['merges']} | {o['DEV']} | {o['SYNC']} | {o['FB']} | {len(o['lessons_extra'])} | {o['pending_open']} |")
+        print(f"| {o['repo']} | {o['branch']} | {o['commits']} | {o['merges']} | {o['DEV']} | {o['SYNC']} | {o['FB']} | {len(o['lessons_extra'])} | {'?' if o['pending_open'] is None else o['pending_open']} |")
     talks = [o for o in rows if o.get("talk")]
     if talks:
         print()

@@ -47,7 +47,7 @@ description: 開発で調べ物をしたとき、ただの情報で終わらせ�
 |---|---|---|---|
 | `hooks/research_nudge.py` | PostToolUse（WebSearch、WebFetch、Context7、Exa） | 調べた直後に、探す・残す・進めるを 1 行差し込む。同じセッションでは 15 分に 1 回 | 止めない |
 | `hooks/research_gate.py` | Stop | この 3 ターン以内に調べ物をし、そのあと docs/knowledge/ に書かず、このターンで開発（編集かコミット）をしたとき | 止める（足りない 1 行だけを求める） |
-| precheck の knowledge の段 | PR の前 | `knowledge.py --diff` で段の数と注意を出す | 止めない（注意） |
+| precheck の knowledge の段 | PR の前 | `knowledge.py --diff <base>` で段の数と注意を出す | 止めない（注意） |
 
 `RESEARCH_TO_TECH_OFF=1` で 2 つのフックが止まる（ユーザーが自分の手で入れる）。質問に答えるだけの調べ物（開発をしていないターン）は止めない。
 

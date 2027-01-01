@@ -31,7 +31,7 @@ description: 短い一言を、前の文脈から全文のプロンプトにし�
 ## 2. 材料と順番
 
 1. 今の一言（原文のまま）
-2. このセッションでユーザーが言ったこと（`follow-instructions` の `directives.py` が毎ターン差し込む一覧。訂正が上）
+2. このセッションでユーザーが言ったこと（`follow-instructions` の `directives.py` が毎ターン差し込む一覧。未実装が上）
 3. 直前の自分の返答の ★ ↩ ❓ ✅ ❌ 🟡 🔵（最後に出した成果物、落ちたもの、答え待ちの質問。このスキルのフックが短い一言のときに差し込む）
 4. 今の成果物（`docs/reports/deliverables.md` の先頭の未完成。`finish-first` の `focus.py` が差し込む）
 5. CLAUDE.md の「ユーザーの決めたこと」（出力の形、言語、マーク、GUI）

@@ -16,7 +16,7 @@ while [ "$waited" -lt "$limit" ]; do
   sleep 10
   waited=$((waited+10))
   now="$(git ls-remote --heads "$url" 2>/dev/null)" || continue
-  if [ "$now" != "$before" ] && echo "$now" | grep -q "$part"; then
+  if [ "$(echo "$now" | grep "$part")" != "$(echo "$before" | grep "$part")" ] && echo "$now" | grep -q "$part"; then
     echo "増えた（${waited}秒）:"
     echo "$now" | grep "$part"
     exit 0

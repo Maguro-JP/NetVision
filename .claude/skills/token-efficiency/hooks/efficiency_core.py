@@ -84,10 +84,11 @@ def main() -> None:
     session_id = event.get("session_id", "unknown")
     prompt = event.get("prompt", "") or ""
 
-    state = _state.load(session_id)
+    agent_id = event.get("agent_id", "")
+    state = _state.load(session_id, agent_id)
     state["turn"] = int(state.get("turn", 0)) + 1
     turn = state["turn"]
-    _state.save(session_id, state)
+    _state.save(session_id, state, agent_id)
 
     if turn == 1:
         _state.prune_old_state()

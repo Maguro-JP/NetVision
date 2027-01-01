@@ -157,7 +157,8 @@ def main() -> None:
 
     event = _state.read_event()
     session_id = event.get("session_id", "unknown")
-    state = _state.load(session_id)
+    agent_id = event.get("agent_id", "")
+    state = _state.load(session_id, agent_id)
     waste = state.get("waste", {})
     total = sum(int(v) for v in waste.values())
 
@@ -197,7 +198,7 @@ def main() -> None:
 
     if total - int(state.get("reported_at", 0)) >= threshold:
         state["reported_at"] = total
-        _state.save(session_id, state)
+        _state.save(session_id, state, agent_id)
         detail = "、".join(f"{n}{LABELS[k]}" for k, n in waste.items() if n and k in LABELS)
         output["hookSpecificOutput"] = {
             "hookEventName": "Stop",

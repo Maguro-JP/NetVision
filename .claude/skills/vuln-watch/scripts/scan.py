@@ -227,7 +227,7 @@ def findings(rows, found, kev_map):
             merged[mk] = {
                 "repo": r["repo"], "files": [r["file"]], "ecosystem": r["ecosystem"], "name": r["name"], "version": r["version"],
                 "exact": r["exact"], "dev": r["dev"], "id": gh, "cves": cves, "severity": label, "score": score,
-                "kev": bool(in_kev), "fixed": fixed_version(v, r["ecosystem"], r["name"], r["version"]),
+                "kev": bool(in_kev), "kev_added": max((str(kev_map[c].get("dateAdded") or "") for c in in_kev), default=""), "fixed": fixed_version(v, r["ecosystem"], r["name"], r["version"]),
                 "summary": (v.get("summary") or v.get("details") or "")[:120].replace("\n", " "),
                 "published": (v.get("published") or "")[:10], "url": f"https://osv.dev/vulnerability/{gh}",
             }
@@ -268,12 +268,24 @@ def load_watch(path: Path):
     return words
 
 
-def seen_set() -> set:
+def seen_set():
+    """見た物の控え。控えのファイルが無い・読めないときは None を返す（空の控えと見分ける）。
+    週 1 回のルーティンは、毎回新しいセッションで回り、控えはコンテナと一緒に消える。"""
     p = STATE / "seen.json"
     try:
         return set(json.loads(p.read_text(encoding="utf-8")))
     except (OSError, ValueError):
-        return set()
+        return None
+
+
+def new_of(fs, seen, days: int, today=None) -> set:
+    """新規の所見の鍵。控えがあれば、控えに無い物。
+    控えが無ければ、この days + 1 日の内に公開された物と、悪用済みの一覧に載った物（1 日は、回が遅れたときの余り。値は私の推測）。
+    公開日の分からない物は、新規に数える（見落とさない側に倒す）。控えが無いときに全部を新規にすると、同じ脆弱性を毎回知らせることになる。"""
+    if seen is not None:
+        return {fkey(f) for f in fs} - seen
+    since = ((today or dt.date.today()) - dt.timedelta(days=days + 1)).isoformat()
+    return {fkey(f) for f in fs if not f.get("published") or f["published"] >= since or (f.get("kev_added") or "") >= since}
 
 
 def fkey(f) -> str:
@@ -291,14 +303,17 @@ def cur(f) -> str:
     return (f["version"] or "不定") + ("" if f["exact"] or not f["version"] else "（下限）")
 
 
-def report_md(rows, fs, nw, days: int, new_keys: set, floating=()) -> str:
+def report_md(rows, fs, nw, days: int, new_keys: set, floating=(), by_date=False) -> str:
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
     repos = sorted({r["repo"] for r in rows})
     counts = {k: sum(1 for f in fs if f["severity"] == k) for k in ("重大", "高", "中", "低", "不明")}
     kevn = sum(1 for f in fs if f["kev"])
     L = [f"# 脆弱性の調査 {today}（日本時間）", "",
          f"リポジトリ {len(repos)}、依存 {len(rows)} 件（版が決まっていない {sum(1 for r in rows if not r['exact'])}）。",
-         f"脆弱性 重大 {counts['重大']} / 高 {counts['高']} / 中 {counts['中']} / 低 {counts['低']} / 不明 {counts['不明']}、悪用済み {kevn}、新規 {len(new_keys)}、ニュース {len(nw)}（{days} 日以内）。", ""]
+         f"脆弱性 重大 {counts['重大']} / 高 {counts['高']} / 中 {counts['中']} / 低 {counts['低']} / 不明 {counts['不明']}、悪用済み {kevn}、新規 {len(new_keys)}、ニュース {len(nw)}（{days} 日以内）。"]
+    if by_date:
+        L.append(f"控え（seen.json）が無いので、新規（★）は、この {days + 1} 日の内に公開された物と、悪用済みの一覧に載った物に付けた。")
+    L.append("")
     L += ["## 今すぐ直すもの（悪用済み・重大・高）", ""]
     top = [f for f in fs if f["kev"] or f["severity"] in ("重大", "高")]
     if top:
@@ -369,8 +384,8 @@ def main() -> int:
     fs, floating = findings(rows, found, kev_map)
     nw = news(rows, a.days, kev_map, load_watch(Path(a.watch)))
     seen = seen_set()
-    new_keys = {fkey(f) for f in fs} - seen
-    md = report_md(rows, fs, nw, a.days, new_keys, floating)
+    new_keys = new_of(fs, seen, a.days)
+    md = report_md(rows, fs, nw, a.days, new_keys, floating, by_date=seen is None)
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(md, encoding="utf-8")
@@ -378,7 +393,7 @@ def main() -> int:
         Path(a.json).write_text(json.dumps({"rows": rows, "findings": fs, "floating": floating, "news": nw, "new": sorted(new_keys)}, ensure_ascii=False, indent=1), encoding="utf-8")
     if a.mark_seen:
         STATE.mkdir(parents=True, exist_ok=True)
-        (STATE / "seen.json").write_text(json.dumps(sorted(seen | {fkey(f) for f in fs}), ensure_ascii=False), encoding="utf-8")
+        (STATE / "seen.json").write_text(json.dumps(sorted((seen or set()) | {fkey(f) for f in fs}), ensure_ascii=False), encoding="utf-8")
     counts = {k: sum(1 for f in fs if f["severity"] == k) for k in ("重大", "高", "中", "低")}
     kevn = sum(1 for f in fs if f["kev"])
     print(f"脆弱性 重大 {counts['重大']} / 高 {counts['高']} / 中 {counts['中']} / 低 {counts['低']}、悪用済み {kevn}、新規 {len(new_keys)}、ニュース {len(nw)}（リポジトリ {len({r['repo'] for r in rows})}、依存 {len(rows)}）")

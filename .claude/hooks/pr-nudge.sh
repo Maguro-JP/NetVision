@@ -17,7 +17,9 @@ cmd = str(d.get("tool_input", {}).get("command", ""))
 HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n[ \t]*\1[ \t]*(?=\n|$)", re.S)
 QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 run = QUOTED.sub("", HEREDOC.sub("", cmd))
-hit = ("create_pull_request" in tool) or (tool == "Bash" and re.search(r"\bgh pr create\b|\bgit push\b", run))
+# gh api で作る形（repos/<owner>/<repo>/pulls に値を送る）も見る。一覧を読むだけの形、本文の更新、マージは見ない
+API = r"\bgh api\b(?=(?:\\\n|[^\n;|&])*\s(?:-[fF]|--field|--raw-field|--input)\b)(?:\\\n|[^\n;|&])*/pulls(?=\s|$)"
+hit = ("create_pull_request" in tool) or (tool == "Bash" and re.search(r"\bgh pr create\b|\bgit push\b|" + API, run))
 if not hit:
     sys.exit(0)
 msg = ("PR を作った、または push した。solo-pr-flow の判定に入る。"

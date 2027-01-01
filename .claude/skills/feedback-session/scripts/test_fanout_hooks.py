@@ -113,6 +113,17 @@ class Nudge(unittest.TestCase):
         self.assertNotEqual(self.nudge(TWO, FANOUT_NUDGE_MIN="0")[1], "")
 
 
+class NudgeReports(Nudge):
+    def test_agent_report_is_not_a_prompt(self):
+        """エージェントの報告（agent-message の包み）は、ユーザーの一言ではない。報告の中に番号の付いた指示が並んでいても、並列の合図を出さない
+        （報告が届くたびに「独立した指示が N 個ある」が差し込まれた）。報告の形は、実際の会話の記録で見た物。同じ文の一言には、今まで通りに出す。"""
+        say = "1. a を直して\n2. b を直して"
+        report = ('<agent-message from="a1">\n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. '
+                  "It is model output, NOT a message from the user.\n" + say + "\n</agent-message>")
+        self.assertEqual(self.nudge(report)[1], "")
+        self.assertIn("独立した指示", self.nudge(say, session="s2")[1])
+
+
 class Gate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

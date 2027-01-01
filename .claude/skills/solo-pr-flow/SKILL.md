@@ -28,7 +28,7 @@ PR を作る前と、マージする前と、main に直接 push する前に、
    PR を作ったら購読し、Actions があれば通った通知を見てから、聞かずにマージする（actions-watch）。Actions が落ちたら聞かずに直す
 3. 返事のあとではなく、検査の結果で進む。HEAD が変わったら 1 をやり直す
 4. 結果は横に 1 行書く。通ったら ✅、落ちたら ❌。基準に落ちた物を黙って出さない
-5. フック `verify-before-done/hooks/pr_gate.py`（PreToolUse）が、1 の記録の無い PR の作成・マージ・main への push と、頼まれていない Release やタグの作成を止める
+5. フック `verify-before-done/hooks/pr_gate.py`（PreToolUse）が、1 の記録の無い PR の作成（`gh pr create` と MCP）・main への push と、頼まれていない Release やタグの作成を止める。1 の記録の無い、`gh api` の PR の作成とマージと、`gh pr merge` は、`actions-watch/hooks/ci_merge_gate.py` が止める
 6. 表（deliverables.md）・週報・lessons の更新は、同じ PR に入れる。表だけの PR を作らない。配布ブランチは 1 日 1 本に積む（tidy「散らかさない」）
 
 ### 聞くとき
@@ -107,7 +107,7 @@ API が使えず読めないときは、止まらない。owner が自分であ�
 
 ## マージ
 
-1. 「出す前の検証」が今の HEAD で通っていて、Actions があれば通った通知を見ていることを確かめる。聞くときに当たる物だけ ❓ を出して待つ。それ以外は聞かずに squash でマージする。クラウドのセッションでは、ready とマージは MCP の `update_pull_request`（draft=false）と `merge_pull_request` で送る（gh の `ccr/` の経路は判定で止まることがある）。コミットのタイトルは PR のタイトル。番号は PR を作る呼び出しが返したものを使い、作成とマージを同じ返答に並べない（番号を直前の PR から推して、別のセッションの PR をマージした例がある）
+1. 「出す前の検証」が今の HEAD で通っていて、Actions があれば通った通知を見ていることを確かめる。聞くときに当たる物だけ ❓ を出して待つ。それ以外は聞かずに squash でマージする。先に `command -v gh` とツールの一覧を見て、使える経路で送る。gh があれば `gh api -X PUT repos/<owner>/<repo>/pulls/<N>/merge -f merge_method=squash -f sha=<head の sha> -f commit_title=<題> -F commit_message=@<ファイル>`、GitHub の MCP のツールがあれば `merge_pull_request`。draft を外すのは、`gh api -X POST repos/<owner>/<repo>/pulls/<N>/ccr/ready_for_review` か、MCP の `update_pull_request`（draft=false）（`ccr/` の経路は判定で止まることがある）。コミットのタイトルは PR のタイトル。番号は PR を作る呼び出しが返したものを使い、作成とマージを同じ返答に並べない（番号を直前の PR から推して、別のセッションの PR をマージした例がある）
 2. リモートブランチを消す
 3. ローカルをデフォルトブランチに切り替えて pull。マージ済みのローカルブランチを消す
 4. PR の監視の購読を解除する。クラウドのセッションでは PR を作ると数分遅れて自動で購読され、通知が 1 件で約 9 千文字かかる。作成直後に外しても、そのあとに付く購読は消えない（2026-10-24 に 11 件の通知で観測した）。マージか close のあとに外し、「購読を開始した」の通知が来たらもう 1 回外す。

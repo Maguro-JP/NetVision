@@ -12,16 +12,18 @@
 
 ## 状態を取る
 
+先に `command -v gh` とツールの一覧を見て、使える経路で取る。クラウドのセッションでは、`gh pr` は HTTP 403 で断られ、組み込みの GitHub の MCP のツールも、購読の 2 つ以外は無い（2026-12-31 に確かめた）。
+
 | 欲しいもの | GitHub CLI | MCP (github) |
 |---|---|---|
-| PR の現在の head | `gh pr view <n> --json headRefOid` | `pull_request_read` method=`get` の `head.sha` |
-| チェック一覧 | `gh pr checks <n>` | `pull_request_read` method=`get_check_runs` |
+| PR の現在の head | `gh api repos/<owner>/<repo>/pulls/<n> --jq .head.sha` | `pull_request_read` method=`get` の `head.sha` |
+| チェック一覧 | `gh api 'repos/<owner>/<repo>/commits/<head の sha>/check-runs?per_page=100' --jq '.total_count, (.check_runs[] \| [.name, .status, .conclusion] \| @tsv)'` | `pull_request_read` method=`get_check_runs` |
 | GitHub Actions が動いた記録 | `gh run list --branch <ブランチ>` | `actions_list` method=`list_workflow_runs` |
 | 実行の中のジョブ | `gh run view <run-id> --json jobs` | `actions_list` method=`list_workflow_jobs` |
-| ジョブのログ | `gh run view --job <job-id> --log-failed` | `get_job_logs` |
+| ジョブのログ | `gh api repos/<owner>/<repo>/actions/jobs/<job の ID>/logs`（`gh run view <run の ID> -R <owner>/<repo> --log-failed` も動く） | `get_job_logs` |
 
-`gh run view --log-failed` は**失敗したステップのログだけ**を出す。
-全体のログより先にこちらを試す。
+`gh run view --log-failed` は、クラウドのセッションでは**失敗したステップに絞られず、ジョブの全部のログ**を出す（ステップの列が全部 `UNKNOWN STEP` になる。2026-12-31 に、落ちた実行 3 本で確かめた）。
+落ちたステップの名前は、ジョブの一覧の `steps` から取り、ログはファイルに書いて、エラーの行の周辺だけを読む。
 
 ## status と conclusion
 
@@ -75,11 +77,16 @@ gh run list --workflow <ファイル名> --branch <ブランチ> --limit 5
 gh run view <run-id> --json jobs \
   --jq '.jobs[] | select(.conclusion=="failure") | {name, databaseId}'
 
-# そのジョブの、失敗したステップのログだけ
-gh run view --job <job-id> --log-failed
+# 落ちたジョブの ID と、落ちたステップの名前
+gh api repos/<owner>/<repo>/actions/runs/<run の ID>/jobs \
+  --jq '.jobs[] | select(.conclusion=="failure") | {name, id, step: [.steps[] | select(.conclusion=="failure") | .name]}'
+
+# そのジョブのログをファイルに書き、エラーの行を探す
+gh api repos/<owner>/<repo>/actions/jobs/<job の ID>/logs > <ファイル>
+grep -n '##\[error\]\|FAILED\|Error:\|Traceback' <ファイル>
 ```
 
-MCP なら `get_job_logs`。失敗したジョブに絞る指定があるならそれを使う。
+MCP の `get_job_logs` がツールの一覧にあれば、それでもよい。失敗したジョブに絞る指定があるならそれを使う。
 
 ログから拾う手がかり。
 

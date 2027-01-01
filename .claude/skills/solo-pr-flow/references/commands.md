@@ -1,6 +1,10 @@
 # コマンド対応表
 
-環境によって使えるツールが違う。手元にある方を使う。
+環境によって使えるツールが違う。先に `command -v gh` とツールの一覧を見て、使える経路で送る。
+`gh api`（REST）は、手元でもクラウドのセッションでも動く。クラウドのセッションでは、`gh pr`、`gh issue`、`gh repo view`、`gh release list` は GraphQL を使うので HTTP 403 で断られ、組み込みの GitHub の MCP のツールも、購読の 2 つ以外は無い（2026-12-31 に確かめた）。
+
+止まる条件は、SKILL.md の「判定」の 1〜5 だけ。この表の見出しの記号（B1〜B6、C1〜C6、D1〜D4、F 系）と「停止」の語は、材料の取り方を並べるための古い区分で、ここに書いてあっても、SKILL.md の判定に無い条件では止まらない（読めなかった項目は、報告に書いて進む）。
+本文の「MCP なら …」の行は、GitHub の MCP のツールがツールの一覧にあるとき（ユーザーが自分で設定したサーバー）だけ使う。組み込みの物は、今は無い。
 
 ## 目次
 
@@ -25,8 +29,8 @@ MCP なら `search_repositories` に `repo:<owner>/<name>` を渡し、
 CLI なら:
 
 ```bash
-gh repo view <owner>/<repo> --json \
-  isArchived,isFork,isDisabled,stargazerCount,forkCount,watchers,owner,viewerPermission,defaultBranchRef
+gh api repos/<owner>/<repo> --jq \
+  '{archived, fork, disabled, stargazers_count, forks_count, watchers_count, has_pages, has_discussions, is_template, default_branch, owner: .owner.type, admin: .permissions.admin}'
 ```
 
 取れるフィールドと対応する停止条件:
@@ -50,7 +54,7 @@ gh api repos/<owner>/<repo>/collaborators --jq 'length'
 ```
 
 MCP なら `list_repository_collaborators`。**2件以上なら停止。**
-権限不足で 403 が返ることがある。**その場合は停止条件 A（情報が取れない）に該当する。**
+権限不足で 403 が返ることがある（クラウドのセッションでは、プロキシが必ず断る）。**その場合は止まらず、取れなかった項目を報告に書いて進む（SKILL.md の「判定」の 2）。**
 
 ### コミット著者（B4）
 
@@ -77,20 +81,20 @@ docs/CODEOWNERS
 
 | 欲しい情報 | GitHub CLI | MCP (github) |
 |---|---|---|
-| PR 詳細 | `gh pr view <n> --json state,isDraft,mergeable,mergeStateStatus,baseRefName` | `pull_request_read` method=`get` |
-| チェック状況 | `gh pr checks <n>` | `pull_request_read` method=`get_check_runs` |
-| レビュー | `gh pr view <n> --json reviews` | `pull_request_read` method=`get_reviews` |
-| 変更ファイル | `gh pr diff <n> --name-only` | `pull_request_read` method=`get_files` |
-| PR の作成者 | `gh pr view <n> --json author` | `pull_request_read` method=`get` の `user.login` |
+| PR 詳細 | `gh api repos/<owner>/<repo>/pulls/<n> --jq '{state, draft, mergeable, mergeable_state, base: .base.ref, sha: .head.sha}'` | `pull_request_read` method=`get` |
+| チェック状況 | `gh api 'repos/<owner>/<repo>/commits/<head の sha>/check-runs?per_page=100' --jq '.total_count, (.check_runs[] \| [.name, .status, .conclusion] \| @tsv)'` | `pull_request_read` method=`get_check_runs` |
+| レビュー | `gh api repos/<owner>/<repo>/pulls/<n>/reviews --jq '.[] \| [.user.login, .state] \| @tsv'` | `pull_request_read` method=`get_reviews` |
+| 変更ファイル | `gh api --paginate 'repos/<owner>/<repo>/pulls/<n>/files?per_page=100' --jq '.[] \| [.status, .filename] \| @tsv'` | `pull_request_read` method=`get_files` |
+| PR の作成者 | `gh api repos/<owner>/<repo>/pulls/<n> --jq .user.login` | `pull_request_read` method=`get` の `user.login` |
 
 一度に必要な分をまとめて取る。1項目ずつ往復しない。
 
 ## マージ
 
 ```bash
-gh pr merge <n> --squash --delete-branch
-gh pr merge <n> --merge  --delete-branch
-gh pr merge <n> --rebase --delete-branch
+gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head の sha> -f commit_title=<題> -F commit_message=@<ファイル>
+gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=merge -f sha=<head の sha>
+gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=rebase -f sha=<head の sha>
 ```
 
 MCP なら `merge_pull_request`（`merge_method`: `squash` / `merge` / `rebase`）。
@@ -144,22 +148,17 @@ git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##'
 
 ## 自動マージ機能を使う場合
 
-CI 完了を待たずに予約したいときは GitHub 側の auto-merge を使う手もある。
-
-```bash
-gh pr merge <n> --squash --auto --delete-branch
-```
-
-ただし**リポジトリ設定で auto-merge が有効**かつ**ブランチ保護ルールが必要**。
-個人リポジトリでは無効なことが多いので、使えなければ通常のマージに切り替える。
+GitHub 側の auto-merge（マージの予約）は、使わない。予約すると、チェックが通った時点で GitHub が自分でマージするので、Actions の完了の通知を読んでからマージする決まり（actions-watch）と合わない。
+`ci_merge_gate.py` は、予約（`gh pr merge <n> --auto`、`gh api` の `pulls/<n>/ccr/auto_merge`）を、マージと同じに判定し、通った通知が記録に無ければ止める。
+クラウドのセッションでは、`gh pr merge` は GraphQL なので HTTP 403 で断られる。
 
 ## 追加した停止条件の判定材料
 
 ### B6: 自分以外が作った issue / PR
 
 ```bash
-gh issue list --state open --json author --jq '[.[].author.login] | unique'
-gh pr    list --state open --json author --jq '[.[].author.login] | unique'
+gh api 'repos/<owner>/<repo>/issues?state=open&per_page=100' --jq '[.[].user.login] | unique'
+gh api 'repos/<owner>/<repo>/pulls?state=open&per_page=100' --jq '[.[].user.login] | unique'
 ```
 
 MCP なら `list_issues` / `list_pull_requests` の作成者を見る。
@@ -168,7 +167,7 @@ MCP なら `list_issues` / `list_pull_requests` の作成者を見る。
 ### C4: リリース / タグ
 
 ```bash
-gh release list --limit 1
+gh api 'repos/<owner>/<repo>/releases?per_page=1' --jq 'length'
 gh api repos/<owner>/<repo>/tags --jq 'length'
 ```
 
@@ -185,15 +184,15 @@ MCP なら `list_releases` / `list_tags`。1件でもあれば停止。
 変更ファイル一覧と差分本体から判定する。
 
 ```bash
-gh pr diff <n> --name-only     # F1, F3, F4, F5, F6, F7
-gh pr diff <n>                 # F2（秘密情報のスキャン）
-gh pr view <n> --json additions,deletions,changedFiles   # F8
+gh api --paginate 'repos/<owner>/<repo>/pulls/<n>/files?per_page=100' --jq '.[].filename'     # F1, F3, F4, F5, F6, F7
+gh api repos/<owner>/<repo>/pulls/<n> -H 'Accept: application/vnd.github.diff'                 # F2（秘密情報のスキャン）
+gh api repos/<owner>/<repo>/pulls/<n> --jq '[.additions, .deletions, .changed_files] | @tsv'   # F8
 ```
 
 | 条件 | 見るもの |
 |---|---|
 | F1 | パスが `protected_paths` の要素で始まるか |
-| status | `added` / `modified` / `removed` の区別。`gh pr diff --name-status`、MCP は `get_files` の `status` |
+| status | `added` / `modified` / `removed` の区別。`gh api` の `pulls/<n>/files` の `status`、MCP は `get_files` の `status` |
 | F2 | 追加行に `sk-ant-` `ghp_` `AKIA` `-----BEGIN .* PRIVATE KEY-----` 等 |
 | F3 | `LICENSE` / `LICENSE.*` / `COPYING` |
 | F4 | `.github/` 配下（`protected_paths` に含まれない分） |
@@ -245,10 +244,10 @@ F 系は記録しても次回また止まる。差分は毎回別物なので、
 gh api "repos/<owner>/<repo>/contents/.github/workflows?ref=<default-branch>" --jq 'length'
 ```
 
-404 または 0 件なら bootstrap の条件を満たす。1件でもあれば通常どおり F1 で停止する。
+404 または 0 件なら bootstrap の条件を満たす。1件でもあれば通常どおり、報告に載せて進む（SKILL.md の「判定」の 5）。
 
 MCP なら `get_file_contents` に `.github/workflows` とデフォルトブランチの ref を渡す。
-**取得に失敗したら停止条件 A に該当**。bootstrap を適用してはいけない。
+**取得に失敗したら、止まらずに、取れなかったと報告に書く**。bootstrap を適用してはいけない。
 
 ## draft の扱い
 
@@ -256,9 +255,10 @@ MCP なら `get_file_contents` に `.github/workflows` とデフォルトブラ�
 このとき draft は「未完成」の signal ではないので E1 では停止せず、マージ前に draft を外す。
 
 ```bash
-gh pr ready <n>
+gh pr ready <n>                                                             # 手元の端末
+gh api -X POST repos/<owner>/<repo>/pulls/<n>/ccr/ready_for_review          # クラウドのセッション。権限の判定に断られることがある
 ```
 
 MCP なら `update_pull_request` で `draft: false`。
 
-`draft_is_default: false`（デフォルト）なら draft は従来どおり停止条件。
+`draft_is_default: false`（デフォルト）でも、draft は停止条件ではない。draft を外して進む（SKILL.md の「判定」の 4）。

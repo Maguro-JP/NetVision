@@ -187,6 +187,33 @@ class Made(unittest.TestCase):
         self.assertIn("正規表現が読めない（壊れた行）", out)
         self.assertIn("行が読めない", out)
 
+    def test_review_orders_what_to_look_at_and_keeps_a_record(self):
+        """見直しは、記録の無い物、見直したあとに中身の変わった物、見直した日の古い物の順に出し、記録を残す。
+
+        戻ると、使われているスキルだけが見直され、使われないスキルに、古い手順が残り続ける。
+        """
+        self.assertIn("記録の無い物 4", self.run_tool("review"))  # skill-master と、置いた 3 本
+        self.assertNotIn("見直していないスキル", self.run_tool("check"))  # 記録の無いリポジトリ（配った先）では、見ない
+        self.run_tool("review", "--mark", "tidy=2", "solo-pr-flow=0", "--day", "2020-01-05")
+        self.run_tool("review", "--mark", "local-thing=1", "--day", "2020-01-01")
+        record = (self.tmp / "docs" / "reports" / "skill-review.md").read_text(encoding="utf-8")
+        self.assertRegex(record, r"\| tidy \| 2020-01-05 \| 2 \| [0-9a-f]{12} \|")
+        skills = self.tmp / ".claude" / "skills"
+        (skills / "tidy" / "scripts" / "tool.py").write_text("print(2)\n", encoding="utf-8")
+        (skills / "solo-pr-flow" / "scripts" / "test_tool.py").write_text("print(2)\n", encoding="utf-8")  # 試験の変更は、中身の変更に数えない
+        lines = self.run_tool("review").splitlines()
+        self.assertEqual([x.split("\t")[0] for x in lines[:4]], ["skill-master", "tidy", "local-thing", "solo-pr-flow"])
+        self.assertIn("中身が変わった", lines[1])
+        self.assertIn("記録の無い物 1、見直したあとに変わった物 1", lines[-1])
+        self.assertEqual(len(self.run_tool("review", "--top", "1").splitlines()), 2)
+        self.assertIn("入っているスキルの名前", self.run_tool("review", "--mark", "no-such=1", code=2))
+        out = self.run_tool("check")  # 長く見直していないスキルは、注意で出す（誤りにはしない）
+        self.assertIn("日より前から見直していないスキル", out)
+        self.assertIn("誤り 0", out)
+        self.run_tool("review", "--mark", "skill-master=0", "tidy=0", "local-thing=0", "solo-pr-flow=0")
+        self.assertNotIn("見直していないスキル", self.run_tool("check"))
+        self.assertIn("記録の無い物 0、見直したあとに変わった物 0", self.run_tool("review"))
+
 
 if __name__ == "__main__":
     unittest.main()

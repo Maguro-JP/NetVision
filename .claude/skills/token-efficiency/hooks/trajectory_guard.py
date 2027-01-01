@@ -117,8 +117,10 @@ def main() -> None:
     session_id = event.get("session_id", "unknown")
     prompt_id = event.get("prompt_id", "")
 
-    state = _state.load(session_id)
-    turn = int(state.get("turn", 0))
+    agent_id = event.get("agent_id", "")
+    state = _state.load(session_id, agent_id)
+    # ターンを数えるのは親の UserPromptSubmit だけなので、番号はエージェントの中でも親のものを使う
+    turn = int((_state.load(session_id) if agent_id else state).get("turn", 0))
     message = None
 
     if tool in ("Grep", "Glob"):
@@ -130,6 +132,7 @@ def main() -> None:
         if path:
             state["edited"][path] = prompt_id
             state["reads"].pop(path, None)  # content changed; a later read is legitimate
+            _state.forget_read(session_id, path, agent_id)
     elif tool == "Bash":
         message = _check_bash(event, state, turn)
 
@@ -143,7 +146,7 @@ def main() -> None:
     if message:
         state["warnings_emitted"] = int(state.get("warnings_emitted", 0)) + 1
 
-    _state.save(session_id, state)
+    _state.save(session_id, state, agent_id)
 
     if message:
         _state.emit_context("PostToolUse", message)

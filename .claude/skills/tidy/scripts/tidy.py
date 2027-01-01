@@ -46,11 +46,25 @@ def judge(branches, default, open_heads, contained, closed_prs):
             drop.append((b, "main ブランチに含まれる"))
             continue
         prs = closed_prs(b)
+        if prs is None:
+            keep.append((b, "PR の状態を読めない"))
+            continue
         if any(p.get("merged_at") for p in prs):
             drop.append((b, f"PR #{[p['number'] for p in prs if p.get('merged_at')][0]} がマージ済み"))
         else:
             keep.append((b, "PR が無く、main ブランチに無いコミットがある" if not prs else "PR は閉じたがマージされていない"))
     return keep, drop
+
+
+def pages(path):
+    """REST の一覧を、全部のページで読む。"""
+    rows, page = [], 1
+    while True:
+        chunk = json.loads(gh(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}"))
+        rows += chunk
+        if len(chunk) < 100:
+            return rows
+        page += 1
 
 
 def main():
@@ -62,16 +76,9 @@ def main():
     owner = repo.split("/")[0]
     default = json.loads(gh(f"repos/{repo}"))["default_branch"]
 
-    branches = []
-    page = 1
-    while True:
-        chunk = json.loads(gh(f"repos/{repo}/branches?per_page=100&page={page}"))
-        branches += [b["name"] for b in chunk]
-        if len(chunk) < 100:
-            break
-        page += 1
-
-    open_heads = {p["head"]["ref"] for p in json.loads(gh(f"repos/{repo}/pulls?state=open&per_page=100"))}
+    branches = [b["name"] for b in pages(f"repos/{repo}/branches")]
+    # 開いている PR も、全部のページで読む（100 本で切ると、101 本目からのブランチを「PR が無い」と読んで、消す側に入れる）
+    open_heads = {p["head"]["ref"] for p in pages(f"repos/{repo}/pulls?state=open")}
 
     # main ブランチに含まれるかは、コミットだけ取った clone で見る（compare API はブランチ名に / があると通らない）
     with tempfile.TemporaryDirectory() as d:
@@ -82,7 +89,11 @@ def main():
 
     def closed_prs(b):
         q = urllib.parse.quote(f"{owner}:{b}", safe="")
-        return json.loads(gh(f"repos/{repo}/pulls?state=closed&head={q}&per_page=5", check=False) or "[]")
+        try:
+            prs = json.loads(gh(f"repos/{repo}/pulls?state=closed&head={q}&per_page=5", check=False))
+        except ValueError:
+            return None
+        return prs if isinstance(prs, list) else None  # 失敗の答え（{"message": …}）は、PR の一覧ではない。読めないまま「PR が無い」にしない
 
     keep, drop = judge(branches, default, open_heads, contained, closed_prs)
 

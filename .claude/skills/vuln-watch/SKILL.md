@@ -35,6 +35,7 @@ python3 .claude/skills/vuln-watch/scripts/scan.py --roots /home/user --out <報�
 GitHub Advisory の一覧 API は、このセッションの GitHub の経路（リポジトリ単位）では使えないので OSV で代える。
 同じ CVE の別名（GHSA と PYSEC）は 1 つにまとめる。GitHub Actions は `v4` のような浮いたタグだと版が決まらないので、
 所見にはせず「浮いたタグ」として固定を勧める。`--mark-seen` を付けると、次の回から新しいものだけに ★ が付く。
+控えはコンテナの中（`~/.claude/state/vuln-watch`）にあり、新しいセッションには無い。控えが無いときは、`--days` に 1 日を足した日数の内に公開された物と、悪用済みの一覧に載った物に ★ が付く（全部を新規にしない）。
 取ったものは `~/.cache/vuln-watch` に写しを置く（OSV の脆弱性は 7 日、一覧は 20 時間）。`--offline` で写しだけで動く。
 
 ### 3. 周知

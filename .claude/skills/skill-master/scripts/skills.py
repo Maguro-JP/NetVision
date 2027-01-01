@@ -9,6 +9,9 @@
   skills.py seen [--transcript FILE|auto]
                                  スキルの一覧のうち、モデルに見えている範囲（一覧は枠に合わせて切られる）
   skills.py check                地図・場面の表・フックの登録が、今のリポジトリに合っているか（合わなければ終了コード 1）
+  skills.py review [--top N]     見直す順（見直した記録の無い物、見直したあとに変わった物、見直した日の古い物）
+  skills.py review --mark <名前>=<所見の数> [...]
+                                 見直した記録（docs/reports/skill-review.md）に書く
 
 読めなかったことを、0 件に見せない。usage と seen は、読む物が無ければ終了コード 3 で終わる。
 フック（hooks/teach.py）が、ここの関数を使う。
@@ -384,6 +387,77 @@ def cmd_seen(a) -> int:
     return 0
 
 
+REVIEW_ITEMS = ".claude/skills/skill-upkeep/references/review.md"   # 見直しの項目
+REVIEW_ROW = re.compile(r"^\|\s*([a-z0-9][a-z0-9-]*)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(\d+)\s*\|\s*([0-9a-f]*)\s*\|")
+REVIEW_HEAD = ("# スキルの見直しの記録\n\n"
+               "全スキルを順番に見直した日と、所見の数と、見直したときの中身の控え（ハッシュの先頭）です。`skills.py review` が読み、`skills.py review --mark <名前>=<所見の数>` が書きます（skill-upkeep の 3）。\n\n"
+               "| スキル | 見直した日 | 所見 | 中身 |\n|---|---|---|---|\n")
+REVIEW_EVERY = 35   # これより前から見直していないスキルを、check が注意で出す日数（月に 1 回より少し長く。私の推測）
+JST = 9 * 3600
+
+
+def reviews_path() -> Path:
+    return ROOT / "docs" / "reports" / "skill-review.md"
+
+
+def day_of(stamp: float) -> str:
+    """日本時間の日付。"""
+    return time.strftime("%Y-%m-%d", time.gmtime(stamp + JST))
+
+
+def reviewed(path: Path = None) -> dict:
+    """見直しの記録。{スキル: (見直した日, 所見の数, 見直したときの中身の控え)}。"""
+    out = {}
+    for line in read(path or reviews_path()).splitlines():
+        m = REVIEW_ROW.match(line)
+        if m:
+            out[m.group(1)] = (m.group(2), int(m.group(3)), m.group(4))
+    return out
+
+
+def tree_digest(name: str, skills: Path = SKILLS) -> str:
+    """スキルの中身の控え（SKILL.md と、サブディレクトリの中のファイルのハッシュの先頭）。見直したあとに変わったかを見るため。
+
+    日付や git の履歴で比べると、squash マージの日やコンテナの時計で答えが変わるので、中身で比べる。
+    試験（test_ で始まる物）とキャッシュは入れない。ディレクトリの直下の、SKILL.md のほかのファイル（足していく記録）も入れない。
+    """
+    base = skills / name
+    files = [base / "SKILL.md"] + sorted(p for p in base.glob("*/**/*")
+                                         if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith("test_"))
+    h = hashlib.sha256()
+    for p in files:
+        try:
+            data = p.read_bytes()
+        except OSError:
+            continue
+        h.update(p.relative_to(base).as_posix().encode() + b"\0" + data + b"\0")
+    return h.hexdigest()[:12]
+
+
+def due(have, seen: dict, now: dict) -> list:
+    """見直す順の (名前, 理由)。見直した記録の無い物、見直したあとに中身の変わった物、見直した日の古い物の順。now は {名前: 今の中身の控え}。"""
+    rows = []
+    for n in have:
+        day, _count, was = seen.get(n, ("", 0, ""))
+        if not day:
+            rows.append((0, "", n, "見直した記録が無い"))
+        elif was and now.get(n) and was != now[n]:
+            rows.append((1, day, n, f"{day} に見直したあとに、中身が変わった"))
+        else:
+            rows.append((2, day, n, f"{day} に見直した"))
+    return [(n, why) for _, _, n, why in sorted(rows)]
+
+
+def mark(pairs, day: str, path: Path = None) -> None:
+    """見直した記録を書く。pairs は (名前, 所見の数)。前からある行は残し、同じ名前の行は、今の中身の控えと一緒に書き換える。"""
+    path = path or reviews_path()
+    seen = reviewed(path)
+    for n, count in pairs:
+        seen[n] = (day, count, tree_digest(n))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(REVIEW_HEAD + "".join(f"| {n} | {d} | {c} | {g} |\n" for n, (d, c, g) in sorted(seen.items())), encoding="utf-8")
+
+
 def check() -> tuple:
     """(誤り, 注意)。地図と場面の表とフックの登録を、今のリポジトリと突き合わせる。"""
     errors, notes = [], []
@@ -411,6 +485,11 @@ def check() -> tuple:
     long = [n for n in have if tokens(n) > KEEP_TOKENS]
     if long:
         notes.append(f"文脈をまとめ直したあとに、先頭（約 {KEEP_TOKENS} トークン）だけが残るスキル: " + "、".join(long))
+    if reviews_path().is_file():  # 見直しの記録は、スキルを手入れするリポジトリ（Ciel）にだけある。配った先では見ない
+        seen, limit = reviewed(), day_of(time.time() - REVIEW_EVERY * 86400)
+        stale = [n for n in have if seen.get(n, ("", 0))[0] < limit]
+        if stale:
+            notes.append(f"{REVIEW_EVERY} 日より前から見直していないスキル（skills.py review で順に見直す）: " + "、".join(stale))
     return errors, notes
 
 
@@ -422,6 +501,28 @@ def cmd_check(_a) -> int:
         print("🟡 " + n)
     print(f"skill-master の検査: 誤り {len(errors)}、注意 {len(notes)}（スキル {len(installed())} 本）")
     return 1 if errors else 0
+
+
+def cmd_review(a) -> int:
+    have = installed()
+    if a.mark:
+        pairs = []
+        for item in a.mark:
+            name, _, count = item.partition("=")
+            if name not in have or not (count or "0").isdigit():
+                print(f"❌ 見直しの記録: 読めない（{item}）。入っているスキルの名前と数で、<名前>=<所見の数> と書く")
+                return 2
+            pairs.append((name, int(count or 0)))
+        mark(pairs, a.day or day_of(time.time()))
+        print(f"見直しの記録: {len(pairs)} 本を書いた（{os.path.relpath(reviews_path(), ROOT)}）")
+        return 0
+    rows = due(have, reviewed(), {n: tree_digest(n) for n in have})
+    for n, why in rows[:a.top]:
+        print(f"{n}\t{why}")
+    none = sum(1 for _, why in rows if why == "見直した記録が無い")
+    moved = sum(1 for _, why in rows if why.endswith("中身が変わった"))
+    print(f"見直す: {min(a.top, len(rows))} 本（全 {len(have)} 本。記録の無い物 {none}、見直したあとに変わった物 {moved}）。項目は {REVIEW_ITEMS}")
+    return 0
 
 
 def main() -> int:
@@ -443,6 +544,11 @@ def main() -> int:
     e.add_argument("--transcript")
     e.set_defaults(fn=cmd_seen)
     sub.add_parser("check").set_defaults(fn=cmd_check)
+    r = sub.add_parser("review")
+    r.add_argument("--top", type=int, default=12)
+    r.add_argument("--mark", nargs="+", metavar="名前=所見の数")
+    r.add_argument("--day")
+    r.set_defaults(fn=cmd_review)
     a = p.parse_args()
     return a.fn(a)
 
