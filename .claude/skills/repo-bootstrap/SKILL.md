@@ -63,7 +63,8 @@ echo '{}' | .claude/hooks/test.sh;  echo "exit=$?"
 ### 4. コミットする
 
 ```bash
-git add -A && git commit -m "作業の土台を置く"
+# .github/workflows/test.yml が「置いたもの」に出ていれば、それも足す
+git add CLAUDE.md AGENTS.md .gitignore .claude .agents && git commit -m "作業の土台を置く"
 ```
 
 `.claude/` がコミットに入っているか `git show --stat` で見る。
@@ -81,7 +82,7 @@ git add -A && git commit -m "作業の土台を置く"
 - Stop: `test.sh`。落ちたら exit 2 で止まれない。通るまで直す
 - `stop_hook_active` が立っていたら走らない。自分が止めた直後の無限ループを防ぐ
 
-フックは `settings.json` に置くので、配布用の private リポジトリの配布対象には入っていない。
+`check.sh` と `test.sh` は、配布の対象には入っていない（ほかのフックと `settings.json` の登録は、skill-sync の `sync.py` が差分を足す）。
 リポジトリごとに検査コマンドが違うため、一律に配ると動かないフックが入る。
 このスキルで1リポジトリずつ置く。
 

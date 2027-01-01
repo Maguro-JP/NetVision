@@ -5,11 +5,13 @@
 - 最後に配った元が古いリポジトリは「古い」、配る元と同じなら「最新」になり、出し方は前に配ったコミットの題から読む
 - 配った先が自分で直したコミットを、配った跡と読み違えない
 - 読めないリポジトリを、対象外に見せない（終了コード 3）
+- 入れないリポジトリ（SKILL.md の X2・X3・X4・X6）を、配る物に数えず、理由を出す
 - セッションの結果の JSON から、配る側を外して、同じリポジトリを 2 回数えない
 """
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -60,12 +62,12 @@ class Targets(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_targets(self, *args):
+    def run_targets(self, *args, script=SCRIPT):
         fake = self.dir / "gh.json"
         fake.write_text(json.dumps(self.table), encoding="utf-8")
         out = self.dir / "out.json"
         env = dict(os.environ, PATH=f"{self.dir / 'bin'}{os.pathsep}{os.environ['PATH']}", GH_FAKE=str(fake))
-        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--self", "me/dist", "--source-sha", SOURCE, "--json", str(out), *args],
+        r = subprocess.run([sys.executable, "-I", str(script), "--self", "me/dist", "--source-sha", SOURCE, "--json", str(out), *args],
                            capture_output=True, text=True, timeout=60, env=env)
         rows = {x["repo"]: x for x in json.loads(out.read_text(encoding="utf-8"))} if out.exists() else {}
         return r, rows
@@ -105,6 +107,56 @@ class Targets(unittest.TestCase):
         r, rows = self.run_targets("--repos", "o/plain,o/closed")
         self.assertEqual((rows["o/plain"]["state"], rows["o/closed"]["state"]), ("スキル無し", "アーカイブ"))
         self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_disabled_fork_and_no_push_are_skipped_with_the_reason(self):
+        old = [commit("Ciel のスキルを更新 (f27eee0) (#35)")]
+        cases = {"o/disabled": ("X2", {"disabled": True}), "o/fork": ("X3", {"fork": True}),
+                 "o/readonly": ("X4", {"permissions": {"pull": True, "push": False}})}
+        for full, (_, extra) in cases.items():
+            repo(self.table, full, "main", old)
+            self.table[f"repos/{full}"].update(extra)
+        repo(self.table, "o/mine", "main", old)
+        self.table["repos/o/mine"].update(disabled=False, fork=False, permissions={"pull": True, "push": True})
+        r, rows = self.run_targets("--repos", ",".join([*cases, "o/mine"]))
+        for full, (reason, _) in cases.items():
+            self.assertEqual(rows[full]["state"], "対象外", full)
+            self.assertIn(reason, rows[full]["why"])
+            self.assertIn(f"対象外（{reason}", r.stdout)
+        self.assertEqual(rows["o/mine"]["state"], "古い")
+        self.assertIn("配る 1、最新 0、対象外 3、読めない 0", r.stdout)
+
+    def copied_script(self) -> Path:
+        """除外の一覧は、スクリプトのあるリポジトリから読む。本物の一覧に触らないように、一時の置き場に写して動かす。"""
+        script = self.dir / "dist" / ".claude" / "skills" / "skill-sync" / "scripts" / "targets.py"
+        script.parent.mkdir(parents=True)
+        shutil.copy(SCRIPT, script)
+        return script
+
+    def test_repository_in_the_exclude_list_is_skipped(self):
+        script = self.copied_script()
+        (self.dir / "dist" / ".claude" / "sync-exclude.txt").write_text("# 外した物\n\nO/Out  # 理由\no/renamed\n", encoding="utf-8")
+        for full in ("o/out", "o/renamed", "o/out-of-list"):
+            repo(self.table, full, "main", [commit("Ciel のスキルを更新 (f27eee0) (#35)")])
+        self.table["repos/o/before"] = self.table["repos/o/renamed"]  # 名前を変えたリポジトリは、API が今の名前を返す
+        r, rows = self.run_targets("--repos", "o/out,o/before,o/out-of-list", script=script)
+        self.assertEqual({k: v["state"] for k, v in rows.items()}, {"o/out": "対象外", "o/renamed": "対象外", "o/out-of-list": "古い"})
+        self.assertIn("X6", rows["o/out"]["why"])
+        self.assertIn("配る 1、最新 0、対象外 2、読めない 0", r.stdout)
+
+    def test_unreadable_exclude_list_stops(self):
+        script = self.copied_script()
+        (self.dir / "dist" / ".claude" / "sync-exclude.txt").mkdir()  # ファイルとして読めない物
+        repo(self.table, "o/app", "main", [commit("Ciel のスキルを更新 (f27eee0) (#35)")])
+        r, rows = self.run_targets("--repos", "o/app", script=script)
+        self.assertEqual((r.returncode, rows), (3, {}), r.stdout + r.stderr)
+
+    def test_malformed_line_in_the_exclude_list_stops(self):
+        script = self.copied_script()
+        (self.dir / "dist" / ".claude" / "sync-exclude.txt").write_text("o/ok\napp\n", encoding="utf-8")
+        repo(self.table, "o/app", "main", [commit("Ciel のスキルを更新 (f27eee0) (#35)")])
+        r, rows = self.run_targets("--repos", "o/app", script=script)
+        self.assertEqual((r.returncode, rows), (3, {}), r.stdout + r.stderr)
+        self.assertIn("2 行目", r.stdout)
 
     def test_sources_file_drops_the_distributor_and_duplicates(self):
         repo(self.table, "o/app", "main", [commit(f"SYNC: 配る（{SOURCE[:7]}）")])

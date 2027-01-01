@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -111,6 +112,14 @@ class EveryEvent(unittest.TestCase):
             self.assertTrue((Path(tmp) / ".agents" / "skills" / "work-style").is_symlink())
             self.assertIn("name: work-style", (Path(tmp) / ".agents/skills/work-style/SKILL.md").read_text(encoding="utf-8"))
             self.assertIn("ciel-skills:start", (Path(tmp) / "AGENTS.md").read_text(encoding="utf-8"))
+            # 配った直後の見るだけの実行は、差が無い。置き場（.agents）だけが欠けたときは、言って 1 で終わる（B-140。黙って 0 で終えると、欠けたまま気づけない）
+            check = [sys.executable, "-I", str(HERE / "sync.py"), tmp]
+            r = subprocess.run(check, capture_output=True, text=True, timeout=300)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+            shutil.rmtree(Path(tmp) / ".agents")
+            r = subprocess.run(check, capture_output=True, text=True, timeout=300)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("ほかの AI のツール向け", r.stdout)
 
 
 class TemplateHooks(unittest.TestCase):

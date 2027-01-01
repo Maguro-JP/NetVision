@@ -157,6 +157,7 @@ class Prompts(Base):
         self.assertEqual(set(rows[0]), {"id", "重さ", "題", "prompt"})
         p = rows[0]["prompt"]
         for want in ("B-002", "再現するテストを先に書き", "最小の修正", "git push origin HEAD:refs/heads/claude/FIX-b-002-",
+                     "git rev-parse --git-common-dir",  # 親と同じリポジトリの作業の木では push させない（消せないリモートのブランチを増やさない）
                      "--set B-002 --state 確認待ち", str(self.root), "セッションやルーティンを作らず"):
             self.assertIn(want, p)
         self.assertNotIn("Fixes #", p)  # Issue の無い節には、閉じる行を書かせない

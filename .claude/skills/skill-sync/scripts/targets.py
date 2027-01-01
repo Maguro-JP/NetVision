@@ -15,10 +15,11 @@
 
 出す物（1 リポジトリ 1 行）: リポジトリ、デフォルトのブランチ、スキルの数、最後に配った元のコミットと日付、出し方、状態。
   状態: 最新（最後に配った元が、配る元と同じ）、古い（配る）、跡なし（スキルはあるが、配った跡が見つからない。配る）、
-        スキル無し・アーカイブ（対象外）、読めない（権限か通信。対象外にしない）
+        スキル無し・アーカイブ（対象外）、対象外（SKILL.md「入れないリポジトリ」の X2・X3・X4・X6。理由を括弧で出す）、読めない（権限か通信。対象外にしない）
+  X6 は、このスクリプトのあるリポジトリの .claude/sync-exclude.txt（1 行に 1 つの owner/repo。# から後ろは読まない）から読む。
   出し方: 前に配ったときのコミットの題から読む。題の終わりが (#N) なら PR、そうでなければ push。跡が無ければ PR。
 
-終了コード: 0 は配る物が無い、1 は配る物がある（古い・跡なし）、3 は読めない物がある（読めなかったことを、対象外に見せない）。
+終了コード: 0 は配る物が無い、1 は配る物がある（古い・跡なし）、3 は読めない物がある（読めなかったことを、対象外に見せない。除外の一覧が読めないときも、配らずに止まる）。
 外へは `gh api` の読み出し（GET）だけを行う。標準ライブラリだけで動く。
 リポジトリの名前は画面と --json で指したファイルにだけ出す（public のリポジトリの中に、一覧を置かない）。
 
@@ -45,7 +46,8 @@ ORIGIN_TAIL = re.compile(r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 SYNC_SUBJECT = re.compile(r"^SYNC[:：]|Ciel のスキルを(?:更新|最新に)")
 SOURCE_SHA = re.compile(r"[（(]([0-9a-f]{7,40})[)）]")
 PR_TAIL = re.compile(r"\(#\d+\)\s*$")
-SKIP_STATES = ("スキル無し", "アーカイブ")
+SKIP_STATES = ("スキル無し", "アーカイブ", "対象外")
+EXCLUDE_FILE = Path(".claude") / "sync-exclude.txt"
 SYNC_STATES = ("古い", "跡なし")
 
 
@@ -82,6 +84,35 @@ def repos_in(text: str) -> list:
     return found
 
 
+def excluded(root: Path) -> set:
+    """除外の一覧（小文字の owner/repo）。ファイルが無ければ空。読めない行は、外すはずの物に配らないように ValueError にする。"""
+    path = root / EXCLUDE_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    names = set()
+    for n, line in enumerate(text.splitlines(), 1):
+        entry = line.split("#", 1)[0].strip()
+        if not entry:
+            continue
+        if not REPO_LINE.match(entry):
+            raise ValueError(f"{n} 行目が owner/repo の形ではない")
+        names.add(entry.lower())
+    return names
+
+
+def no_entry(info: dict) -> str:
+    """API の答えから、入れない理由（SKILL.md「入れないリポジトリ」の X2・X3・X4）。入れてよければ空。"""
+    if info.get("disabled"):
+        return "X2 disabled"
+    if info.get("fork"):
+        return "X3 fork"
+    if (info.get("permissions") or {}).get("push") is False:
+        return "X4 push 権限が無い"
+    return ""
+
+
 def last_sync(commits: list) -> dict:
     """デフォルトのブランチの、スキルを触ったコミットの列（新しい順）から、最後に配った跡。無ければ空。"""
     for c in commits:
@@ -100,9 +131,12 @@ def same_commit(a: str, b: str) -> bool:
     return bool(a and b) and (a.startswith(b) or b.startswith(a))
 
 
-def look(full: str, source_sha: str) -> dict:
+def look(full: str, source_sha: str, exclude: set) -> dict:
     """1 つのリポジトリの今。読めなかった所は、状態を「読めない」にして理由を残す。"""
     row = {"repo": full, "default_branch": "", "skills": 0, "last_source": "", "last_date": "", "flow": "PR", "state": "", "why": ""}
+    if full.lower() in exclude:
+        row.update(state="対象外", why="X6 除外の一覧")
+        return row
     info, why = gh(f"repos/{full}")
     if info is None:
         row.update(state="読めない", why="リポジトリ: " + why)
@@ -111,6 +145,10 @@ def look(full: str, source_sha: str) -> dict:
     row["default_branch"] = str(info.get("default_branch") or "")
     if info.get("archived"):
         row["state"] = "アーカイブ"
+        return row
+    reason = "X6 除外の一覧" if row["repo"].lower() in exclude else no_entry(info)
+    if reason:
+        row.update(state="対象外", why=reason)
         return row
     skills, why = gh(f"repos/{row['repo']}/contents/.claude/skills?ref={row['default_branch']}")
     if skills is None:
@@ -168,7 +206,13 @@ def main() -> int:
         return EXIT_FAILED
     source_sha = a.source_sha or git_out(root, "rev-parse", "HEAD")
 
-    rows = [look(n, source_sha) for n in names]
+    try:
+        exclude = excluded(root)
+    except (OSError, ValueError) as e:
+        print(f"❌ 配布の対象: 除外の一覧が読めない（{EXCLUDE_FILE}: {e}）")
+        return EXIT_FAILED
+
+    rows = [look(n, source_sha, exclude) for n in names]
     print(f"配る元 {source_sha[:7] or '不明'}  リポジトリ {len(rows)}")
     print("| リポジトリ | デフォルトのブランチ | スキル | 最後に配った元 | 出し方 | 状態 |")
     print("|---|---|---|---|---|---|")

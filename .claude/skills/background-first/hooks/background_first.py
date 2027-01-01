@@ -24,6 +24,7 @@ LONG = re.compile(
     r"python3?\s+(?:-[A-Za-z]+\s+)*\S*(?:precheck|vuln-watch/scripts/(?:scan|bump)|distribute|syncrepo\d*)\.py"  # secret-leak-check の scan.py は速い
     r"|python3?\s+(?:-[A-Za-z]+\s+)*(?:\S*/)?sync\.py\s[^\n]*--apply"  # 名前が sync.py の物だけ。rules_sync.py は 1 秒で終わる
     r"|(?:bash\s+|sh\s+|\./)?\S*validate\.sh"
+    r"|(?:python3?\s+(?:-[A-Za-z]+\s+)*)?\S*run-tests\.py\b(?![^\n]*\s--list\b)"  # スキルのテストを全部回す。一覧を出すだけ（--list）は速い
     r"|python3?\s+-m\s+(?:pytest|unittest\s+discover)|pytest\b"
     r"|npm\s+(?:test|ci|install|i\b|run\s+(?:build|test|e2e))|pnpm\s+(?:test|install|i\b|build)|yarn\s+(?:test|install|build)"
     r"|npx\s+(?:playwright|vitest|jest|tsc)|vitest\b|jest\b|tsc\b"

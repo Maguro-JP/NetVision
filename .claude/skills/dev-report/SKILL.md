@@ -119,7 +119,8 @@ AI 精度:
 
 ## 定期実行
 
-`scheduler` で3つ作る。daily 毎日 09:00 JST、weekly 月曜、monthly 1日。
+long-dev のあるリポジトリでは、報告のルーティンを別に作らない（long-dev の 1 つのルーティンが、報告を書いてから開発を始める。分けると、一覧が埋まり、順番もずれる。scheduler の決まり）。
+報告だけを回すリポジトリでは、`scheduler` で、引数なしの `dev-report` を毎日 09:00（日本時間）に動かすルーティンを 1 つ作る（日付で daily・weekly・monthly を選ぶ。上の「引数」）。
 long-dev の Routine では、報告を書いたあと同じ起動の中で auto-dev が始まる。
 報告はその直後の状態を書く。
 

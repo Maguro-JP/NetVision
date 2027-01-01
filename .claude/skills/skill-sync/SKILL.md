@@ -124,7 +124,8 @@ Ciel の教訓の「次から」を書き直したら、同じ PR で、書き�
 ### 4. コミットする
 
 ```bash
-cd <対象> && git add .claude/skills && git commit -m "Ciel のスキルを更新"
+# CLAUDE.md の無いリポジトリでは、CLAUDE.md を外す（無いパスがあると、git add は何も足さずに止まる）
+cd <対象> && git add .claude/skills .claude/hooks .claude/settings.json .agents AGENTS.md CLAUDE.md && git commit -m "Ciel のスキルを更新"
 ```
 
 **コミットしないと、スマホや Web のセッションには反映されない。**

@@ -26,10 +26,18 @@ def main() -> int:
     if "queued-remote-notifications" in p:
         msg = "通知が溜まっている。先に ReadNotifications を呼ぶ。Actions の完了（check_suite）があれば通ったら ✅、落ちたら ❌ で結果を 1 行、通ったら聞かずにマージ（方針で人のレビューが要るときだけ PR の番号と結果を添えて ❓）、落ちたら ci-triage（actions-watch）"
     elif re.search(r"kind=\"?(check_suite\.completed|workflow_run\.completed|check_run\.completed)", p):
-        failed = bool(re.search(r"\"conclusion\":\s*\"(failure|timed_out|action_required|startup_failure|cancelled)\"", p))
+        failed = bool(re.search(r"\"conclusion\":\s*\"(failure|timed_out|action_required|startup_failure)\"", p))
+        # 取り消された実行は、失敗ではない（新しい push で、古い実行が止まった形が多い。ci-triage）。通ったとも知らせない（マージさせない）
+        cancelled = not failed and bool(re.search(r"\"conclusion\":\s*\"cancelled\"", p))
+        passed = bool(re.search(r"\"conclusion\":\s*\"success\"", p))
         msg = ("Actions が落ちた通知。❌ で結果を 1 行書き、ci-triage で原因を特定して直す。マージも ❓ もしない（actions-watch）" if failed else
                "Actions の完了の通知。✅ Actions: 通った を 1 行書き、聞かずにマージする（方針で人のレビューが要るときだけ、PR の番号と結果を添えて ❓）。他の返事はしない（actions-watch）")
-        if not failed and re.search(r"kind=\"?check_run\.completed", p) and not re.search(r"kind=\"?(?:check_suite|workflow_run)\.completed", p):
+        if cancelled:
+            msg = ("取り消された実行と、通った実行の通知。PR の今の先頭の sha の結果で書く（通っていれば ✅ を書いて聞かずにマージ。"
+                   "先頭が取り消された側なら、❌ Actions: 取り消された を書いて、新しい実行の通知を待つ）（actions-watch）" if passed else
+                   "Actions の実行が取り消された通知（失敗ではない）。❌ Actions: 取り消された を 1 行書き、同じ PR のより新しい実行があるかを見る。"
+                   "あればその完了の通知を待ち、無ければ実行し直す（ci-triage）。マージも ❓ もしない（actions-watch）")
+        if not failed and not cancelled and re.search(r"kind=\"?check_run\.completed", p) and not re.search(r"kind=\"?(?:check_suite|workflow_run)\.completed", p):
             # check の 1 つが通っただけでは、ほかの check が動いているかもしれない。ci_state.py も同じ通知を「動いている」と読む（読み方をそろえる）
             msg = ("check の 1 つが終わった通知。ほかの check がまだ動いているかもしれないので、全部の完了（check_suite）の通知を待つ。マージしない。"
                    "待てないときは、head の check-runs を --jq なしで 1 回読む（actions-watch）")

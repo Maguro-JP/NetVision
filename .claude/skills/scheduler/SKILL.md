@@ -34,7 +34,7 @@ Routine の1回の起動は1セッション分のトークンを使う。回数�
 
 上の表の 3 行目のときだけ、次の順で作る。1 行目と 2 行目のときは 1 を飛ばし、2 から行う。
 
-1. `create_session` に `source_url`（対象リポジトリの URL）と、元のセッションの設定（`get_session` で取った自分の `model` と `permission_mode` をそのまま）、`tags`（`ciel:<skill>:<repo>`。消すときの目印）を渡してセッションを作る。返答の `session_context.sources` にそのリポジトリが入っていることを見る。effort は渡す欄が無く、作られた側は low になるので、作ったら 🔵 で 1 行知らせ、上げるかはユーザーが決める（feedback-session の表）
+1. `create_session` に `source_url`（対象リポジトリの URL）と、元のセッションの設定（`get_session` で取った自分の `permission_mode` をそのまま）、`model` と `effort`（`.claude/skills/feedback-session/references/models.md` の表の値）、`tags`（`ciel:<skill>:<repo>`。消すときの目印）を渡してセッションを作る。返答の `session_context.sources` にそのリポジトリが入っていることを見る。作ったら 🔵 で 1 行知らせ、上げるかはユーザーが決める（feedback-session の表）
 2. `create_trigger` に cron とプロンプトを渡す。紐づけ先は上の表のとおり（今のセッションなら `persistent_session_id` を付けない。ユーザーの別のセッションか 1 で作ったセッションなら、その session_id を `persistent_session_id` に）。`create_new_session_on_fire` は使わない
 3. `fire_trigger` で1回起動する
 4. `scripts/check.sh <owner/repo> <ブランチの一部>` でリポジトリ側にブランチかコミットが増えるのを待つ。増えたら「動く」。増えなければ Routine を無効にして原因を見る
@@ -46,13 +46,13 @@ Routine の1回の起動は1セッション分のトークンを使う。回数�
 # 今のセッションに紐づける（そのリポジトリのセッションで頼まれたとき）
 create_trigger(name, prompt, cron_expression, initiation="human_request")
 fire_trigger(trigger_id)
-scripts/check.sh <owner>/<repo> <branch-part>
+.claude/skills/scheduler/scripts/check.sh <owner>/<repo> <branch-part>
 
 # 新しいセッションを紐づけ先にする（ユーザーのセッションが無いとき、ユーザーが新しいセッションでと言ったとき）
-create_session(title, source_url="https://github.com/<owner>/<repo>", model=<元のセッションの model>, permission_mode=<元のセッションの permission_mode>, tags=["ciel:<skill>:<repo>"])
+create_session(title, source_url="https://github.com/<owner>/<repo>", model=<models.md の表の model>, effort=<models.md の表のエフォート>, permission_mode=<元のセッションの permission_mode>, tags=["ciel:<skill>:<repo>"])
 create_trigger(name, prompt, cron_expression, persistent_session_id=<session_id>, initiation="human_request")
 fire_trigger(trigger_id)
-scripts/check.sh <owner>/<repo> <branch-part>
+.claude/skills/scheduler/scripts/check.sh <owner>/<repo> <branch-part>
 ```
 
 `connectors` 引数はこの組織では使えない（エラーになる）。渡さない。
@@ -80,7 +80,7 @@ status が緑でも仕事をしたとは限らない。このアカウントの�
 
 | 決まり | 理由 |
 |---|---|
-| cron は UTC で書く。JST から 9 時間引く | Routine は UTC で評価される。日付をまたぐなら曜日と日もずらす |
+| cron は UTC で書く。JST から 9 時間引く | `CRON_TZ=` を付けない cron は、UTC で評価される。日付をまたぐなら曜日と日もずらす（頭に `CRON_TZ=Asia/Tokyo` を付けると、日本時間のまま書ける。2027-01-02 に、create_trigger の定義と、有効なルーティンの次の実行の時刻で確かめた） |
 | 分は必ず 0 | 切りの悪い時刻に実行しない。`*/N` はこの環境では作成時刻に固定されるので使わない |
 | 複数回なら時刻を列挙する | `0 0,6,12 * * *` と書く。`0 */6 * * *` は使わない |
 | プロンプトにリポジトリ名、スキル名、引数を必ず入れる | 圧縮で前の文脈が薄れる。プロンプトだけで何をするか分かるようにする |
@@ -124,7 +124,7 @@ JST と UTC の対応。
 
 `send_later` の1回きりの確認は、実行されたあとも Routine の一覧に残る（`ended_reason: run_once_fired`）。
 1時間おきの確認を1日続けると24件残る。2026-09-24 に数えたら 218 件中 195 件がこれだった。
-一覧を見るときに `run_once_fired` のものと、無効にした作り直し前のものは消す。
+一覧を見るときに（`list_triggers` に `include_completed: true` を付ける。付けないと実行済みの1回きりのものは出ない）`run_once_fired` のものと、無効にした作り直し前のものは消す。
 消す前に、有効な Routine と、これから実行される1回きりのものは残す。
 
 ### 実行された側でやること

@@ -34,8 +34,8 @@ description: リポジトリでの作業の進め方を一度だけ決めて記�
 ### 2. リポジトリの規約を読む
 
 ```bash
-scripts/inspect.py            # 人が読む形
-scripts/inspect.py --json     # 機械が読む形
+.claude/skills/workspace-policy/scripts/inspect.py            # 人が読む形
+.claude/skills/workspace-policy/scripts/inspect.py --json     # 機械が読む形
 ```
 
 規約ファイル（`AGENTS.md` `CLAUDE.md` `CONTRIBUTING.md` `CODEOWNERS`
@@ -85,7 +85,7 @@ scripts/inspect.py --json     # 機械が読む形
 
 ### 5. 記録してコミットする
 
-`assets/policy.json` を元に書く。**根拠を一緒に残す。**
+`assets/policy.json` を元に中身を作って見せ、ファイルはユーザーが自分の手で入れる（AI の書き込みは、follow-instructions の `no_self_grant.py` が止める）。**根拠を一緒に残す。**
 
 ```json
 {
@@ -144,7 +144,7 @@ scripts/inspect.py --json     # 機械が読む形
 | `ci_on_claude_prs` | `claude/` のブランチの PR で CI を回すか。`null` は区分のデフォルト |
 
 `kind`・`pr_window`・`pr_per_day` は、ユーザーが「このリポジトリは仕事」「平日 10〜18 時だけ PR」
-と言ったときに、その場でこの記録に書く。尋ねて決めるものではない。言われなければ書かない。
+と言ったときに、その場でこの記録に足す行を見せ、ユーザーが自分の手で入れる。尋ねて決めるものではない。言われなければ書かない。
 公開か非公開かは書かない。変わり得るので、使う側が毎回 GitHub から読む。
 区分ごとの動きは `auto-dev/references/verification.md`。
 

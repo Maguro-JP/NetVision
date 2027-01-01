@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pr-nudge.sh が、動くコマンドの git push と gh pr create だけに反応することを確かめる（B-052）。
+"""pr-nudge.sh が、動くコマンドの git push と、PR を作る形（gh pr create、gh api の pulls への送信。B-137）だけに反応することを確かめる（B-052）。
 
 ヒアドキュメントや引用符の中の文は、コマンドではなく文章です。そこに書いた語で「push した」と知らせないための試験です。
 """
@@ -23,7 +23,7 @@ def run(hook: Path, cmd: str, tool: str = "Bash") -> str:
 class PrNudge(unittest.TestCase):
     def check(self, hook: Path):
         # 実際に動くコマンドには知らせる
-        for cmd in ("git push origin HEAD", "git status && git push", "gh pr create --fill", "cat <<'EOF'\nメモです\nEOF\ngit push"):
+        for cmd in ("git push origin HEAD", "git status && git push", "gh pr create --fill", "gh api repos/o/r/pulls -f title=x -f head=b -f base=main -F body=@b.md","cat <<'EOF'\nメモです\nEOF\ngit push"):
             with self.subTest(fires=cmd):
                 self.assertIn("solo-pr-flow", run(hook, cmd))
         # 文章の中の語には知らせない
@@ -31,6 +31,8 @@ class PrNudge(unittest.TestCase):
             "cat <<'EOF'\n手順です\ngit push はしません\nEOF",
             "cat <<EOF > memo.md\ngh pr create の前に確かめます\nEOF",
             "echo 'git push はしません'",
+            "gh api 'repos/o/r/pulls?state=open&per_page=100'",  # 一覧を読むだけ（B-137）
+            "gh api -X PUT repos/o/r/pulls/3/merge -f merge_method=squash",  # マージは、PR を作る形ではない
             'git commit -m "git push の通知を直す"',
             'git commit -m "FIX: 直しました\n\ngit push の通知を直す"',
         ):

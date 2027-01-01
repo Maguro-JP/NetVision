@@ -115,12 +115,12 @@ python3 .claude/skills/feedback-session/scripts/fanout.py plan \
 2. 設定を取る。`get_session`（session_id 無し）で自分の `session_context.model` と `permission_mode` を取る。権限はそのまま渡す。
    モデルもエフォートも引き継がず、束の難易度で選ぶ（下の表。計画が束ごとに出す `model` と `effort` を、そのまま `create_session` に渡す）。作ったら
    `🔵 <題> を作った（モデルは <ID>、エフォートは <値>、難易度 <難易度>）` と 1 行出す
-3. 立てる。束ごとに、計画の JSON の `create_session` の欄をそのまま `create_session` に渡す（`title`、`source_url`、`source_revision` と `outcome_branch` は親のブランチ、`model`、`permission_mode`、`tags`、`prompt`）。
+3. 立てる。束ごとに、計画の JSON の `create_session` の欄をそのまま `create_session` に渡す（`title`、`source_url`、`source_revision` と `outcome_branch` は親のブランチ、`model`、`effort`、`permission_mode`、`tags`、`prompt`）。
    立てたら `fanout.py record --repo <owner>/<repo> --session-id <id> --title "<題>" --model <ID>` で覚える（置き場はリポジトリの外。public なので ID を書かない）
 4. 子は親のブランチに rebase して push する。自分のブランチも PR も作らない（リモートのブランチは消せず、基盤が付ける draft の PR の印も外せないので、残る物を増やさない）。
    区切りごとに push し、Agent を使わず、cd せず、ユーザーに質問しない。この決まりは計画のプロンプトに入っている。手で書き直すときも削らない
 5. 見る。立てて 3〜5 分で 1 回、`get_session` で子を取り、結果を JSON に写して `fanout.py status --repo <owner>/<repo> --input <JSON>` に渡す。子からは親に連絡できないので、親が見る。
-   見に行く予約は新しく重ねず、1 本を `update_trigger`（`run_once_at` と `prompt`）で入れ直して使い回す（実行済みの予約は消せない）。待つ間、親は自分の束を進める
+   見に行く予約は新しく重ねず、1 本を `update_trigger`（`run_once_at` と `prompt`）で入れ直して使い回す（消す操作がツールの権限で止まる環境では、実行済みの予約は消せない）。待つ間、親は自分の束を進める
 6. 取りまとめる。表の「次の処置」に従う
 
 | 状態 | 見分け方 | 処置 |
@@ -129,7 +129,7 @@ python3 .claude/skills/feedback-session/scripts/fanout.py plan \
 | 動いている | 費用かトークンか作業の要約が動いている | 待つ |
 | 止まった | 落ちた、確認待ち、一定の時間（既定 10 分）費用もトークンも動いていない | `archive_session` して親が引き取る。push 済みのコミットは使い、残りは親が進める。催促で起こさない（同じ所でまた止まる） |
 
-7. 全部の束が入ったら、親が precheck を通し、PR は 1 本にまとめる（PR の前の ❓ は親が出す。子は出さない）
+7. 全部の束が入ったら、親が precheck を通し、PR は 1 本にまとめる（PR とマージは聞かずに進める。方針で人の返事が要るときなどの ❓ は親が出す。子は出さない）
 
 ### 難易度とモデル
 
@@ -152,7 +152,7 @@ python3 .claude/skills/feedback-session/scripts/fanout.py plan \
 | `hooks/fanout_gate.py` | Stop。このターンのツール呼び出しが 40 回を超え、指示が 3 個以上あり、Agent も create_session も使っていないとき、残りを分けるか「🔵 並列: 分けない（理由）」を 1 行書くよう求める。`FANOUT_GATE_CALLS`、`FANOUT_GATE_ITEMS` でしきい値を変える |
 | `background-first/hooks/background_first.py` | PreToolUse。ツール呼び出しが 24 回からは、独立した残りを子のセッションに分けるよう知らせる |
 
-どれも `FANOUT_OFF=1` で止まる（background_first.py は `BACKGROUND_FIRST_OFF=1`）。子のセッション（プロンプトに「セッションやルーティンを作らない」がある）には出さない。
+どれも `FANOUT_OFF=1` で止まる（background_first.py は `BACKGROUND_FIRST_OFF=1`）。fanout_nudge.py と fanout_gate.py は、子のセッション（プロンプトに「セッションやルーティンを作らない」がある）には出さない（background_first.py は、子のセッションを見分けない）。
 fanout_nudge.py と fanout_gate.py は、ユーザーがセッションを増やさないと言った会話と、順にやる決まりのルーティン（long-dev の 報告・まとめ・開発）にも出さない。あとの発言で「並列で」と言い直されたら、新しい方に従う。
 
 ## 親セッション（並列で立てるとき）
@@ -169,6 +169,7 @@ create_session(
   title="FB <repo> <トピック>",
   source_url="https://github.com/<owner>/<repo>",
   model=<トピックの難易度で選ぶ（「難易度とモデル」の表）>,
+  effort=<トピックの難易度で選ぶ（`references/models.md` の表のエフォートの列）>,
   permission_mode=<元のセッションの permission_mode>,
   tags=["feedback-session:auto", "ciel:<親の skill>:<トピック>"],
   prompt=<下の定型>)
@@ -179,7 +180,7 @@ AI が作るセッションは、権限を元のセッション（作る側）�
 
 | 設定 | 値 | 理由 |
 |---|---|---|
-| model | 指示の難易度で選ぶ（「難易度とモデル」の表。難しいは元のセッションの `session_context.model`、普通と易しいは `references/models.md` の ID） | 難しい作業を下のモデルに出すと間違え、易しい作業を上のモデルに出すと遅くて高い |
+| model | 指示の難易度で選ぶ（「難易度とモデル」の表。どの難易度も `references/models.md` の ID） | 難しい作業を下のモデルに出すと間違え、易しい作業を上のモデルに出すと遅くて高い |
 | permission_mode | 元のセッションの `permission_mode` をそのまま（親より緩くは作れない） | `plan` は人の承認で止まる。自律のセッションには使わない |
 | effort | 表の値を渡す（`references/models.md` の表のエフォートの列。どの難易度も low。標準の medium 以下で、できるだけ最低にする）。`create_session` と Agent ツールの `effort` に渡す。元のセッションのエフォートは引き継がない。xhigh と max は、ユーザーがその作業に言ったときだけ | 易しい作業を親と同じ高いエフォートで動かすと、同じ結果にトークンを余計に使う |
 | tags | `feedback-session:auto` と `ciel:<親の skill>:<トピック>` | 消すときに、自分で立てたものを見分ける |
@@ -229,7 +230,7 @@ create_trigger(name="feedback-session 連絡 → <相手のトピック>", promp
 
 ## 他のスキルとの関係
 
-- 1セッションで順に進める: `auto-dev`。毎朝起動する: `long-dev`（Routine の 3 で auto-dev の代わりに feedback-session と書けば、毎朝親セッションから回る）
+- 1セッションで順に進める: `auto-dev`。毎朝起動する: `long-dev`（long-dev のサイクルは、子のセッションを増やさず、Agent ツールのエージェントで回す。Routine の 3 に feedback-session と書いて、毎朝親セッションから回す形は、ユーザーが頼んだときだけ使う）
 - トピックが「できないことを身につける」なら、そのセッションの中で `self-learn` のサイクルを回す
 - セッションを作って Routine を紐づける手順: `scheduler`
 - PR のマージ: `solo-pr-flow`。片付け: `tidy`。全体を見る: `patrol`

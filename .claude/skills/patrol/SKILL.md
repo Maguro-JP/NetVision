@@ -17,7 +17,7 @@ long-dev を回しているリポジトリは、それぞれ別のセッショ�
 .claude/skills/patrol/scripts/patrol.sh <owner/repo> <owner/repo> ...
 ```
 
-3. セッション側を見る。紐づけ先ごとに `get_session` で `session_status`（RUNNING / IDLE）、`task_summary` か `post_turn_summary`、`context_usage.used_tokens`、`rate_limit_info.status` を取る
+3. セッション側を見る。紐づけ先ごとに `get_session` で `session_status`（RUNNING / IDLE）、`status_bucket`、`task_summary` か `post_turn_summary`、`context_usage.used_tokens`、`rate_limit_info.status` を取る
 4. IDLE のセッションは、次の実行があるかを `list_triggers`（非定期・有効）で見る。なければ止まっている
 5. 1つの表にして出す
 
@@ -36,9 +36,10 @@ Routine に紐づいていれば次の実行で戻る。紐づいていなけれ
 | 見えたもの | 判定 |
 |---|---|
 | RUNNING | 回っている |
+| IDLE で、`status_bucket` が WORKING | 回っている（裏のエージェントの終わりを待っている） |
 | IDLE で、数時間以内の実行がある | 回っている（サイクルの間） |
-| IDLE で、実行が翌朝の Routine だけ | 止まっている。auto-dev の「次の実行を予約してから終える」が守られていない。一回きりの Routine で「続けて。サイクルの終わりに次の実行を予約する」と送る |
-| 最後のコミットが半日以上前で RUNNING | 詰まっている可能性。`task_summary` を見て、同じことを繰り返していれば止めて送り直す |
+| IDLE で、実行が翌朝の Routine だけ | 止まっている。auto-dev の「次の実行を予約してから終える」が守られていない。処置は session-watch に渡す（催促するのは、AI が作ったセッションと、ルーティンに紐づいたセッションのルーティンの動きだけ。人が開いたセッションには触らない・知らせない） |
+| 最後のコミットが半日以上前で RUNNING | 詰まっている可能性。`task_summary` を見て、同じことを繰り返していれば、処置は session-watch に渡す（止めるのは、AI が作ったセッションだけ） |
 
 ## 出さないもの
 

@@ -47,7 +47,7 @@ python3 .claude/skills/session-watch/scripts/judge.py --sessions sessions.json -
 ルーティンに紐づいたセッションは、人が開いたものでも、ルーティンの動き（サボり・落ちた）だけは催促する。
 ルーティンは AI が立てたもので、起こすのはルーティンが毎回していることだから。消す・止めるのは AI が立てたものだけ。
 
-催促でルーティンが無いとき: `create_trigger`（`persistent_session_id` にそのセッション、スケジュール無し、name「催促」）→ `fire_trigger(text)` →
+催促でルーティンが無いとき: `create_trigger`（`persistent_session_id` にそのセッション、スケジュール無し、name「催促」、prompt は催促の文、`initiation="own_followup"`）→ `fire_trigger(text)` →
 `delete_trigger`（消せなければ `update_trigger enabled=false`）。
 
 4. 会話には 🔵 で 1 行: `🔵 セッション: 消した N、無効にした N、催促 N、待機 N`。表は週報（skill-upkeep）に貼る。聞かない・知らせない
@@ -70,6 +70,6 @@ python3 .claude/skills/session-watch/scripts/judge.py --sessions sessions.json -
 ## 他のスキルとの関係
 
 - 全体を表で見る: `patrol`。止まっているかの判定の元はそこ。このスキルは処置まで進める
-- ブランチ・一回きりのルーティン・終わったセッションの整理整頓: `tidy`。このスキルの「無駄」は tidy の「終わったセッション」と同じ判定で、毎日回す
+- ブランチ・一回きりのルーティン・終わったセッションの整理整頓: `tidy`。このスキルの「無駄」は tidy の「終わったセッション」と同じ判定で、週 1 回の skill-upkeep で回す
 - セッションを立てるときの設定と、立てた側での整理整頓: `feedback-session`
 - 定期実行: `scheduler`。週の報告: `skill-upkeep`

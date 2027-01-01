@@ -105,29 +105,39 @@ def _calls(cmd: str) -> list:
     return out
 
 
+# マージの予約（auto-merge）。GitHub が、あとで自分でマージするので、マージと同じに判定する（通った通知を読む前に予約すると、結果を読まないままマージされる）
+API_AUTO = re.compile(r"repos/([\w.-]+)/([\w.-]+)/pulls/(\d+)/ccr/auto_merge(?![\w/])")
+AUTO_PATH = re.compile(r"/pulls/[^/\s]+/ccr/auto_merge(?![\w/])")
+NOT_A_RESERVE = ("GET", "DELETE")  # 予約の様子を読む呼び出しと、予約を取り消す呼び出し
+
+
 def _merge_of(call: dict):
-    """その呼び出しが PR のマージ（PUT …/pulls/<番号>/merge）なら、行き先の一致。違えば None。"""
+    """その呼び出しが PR のマージ（PUT …/pulls/<番号>/merge）か、マージの予約（…/pulls/<番号>/ccr/auto_merge への、読み取りでも取り消しでもない呼び出し）なら、
+    行き先の一致（1〜3 番目の組が owner、repo、番号）。違えば None。"""
     p = API_PULLS.search(call["endpoint"])
-    return p if call["method"] == "PUT" and p and p.group(3) and p.group(4) else None
+    if call["method"] == "PUT" and p and p.group(3) and p.group(4):
+        return p
+    a = API_AUTO.search(call["endpoint"])
+    return a if a and call["method"] not in NOT_A_RESERVE else None
 
 
 def gh_api_pr(cmd: str):
-    """gh api の PR の作成かマージ。("create_pull_request" か "merge_pull_request", owner, repo, 番号) か None。"""
+    """gh api の PR の作成かマージ（予約を含む）。("create_pull_request" か "merge_pull_request", owner, repo, 番号) か None。"""
     for c in _calls(cmd):
+        m = _merge_of(c)
+        if m:
+            return "merge_pull_request", m.group(1), m.group(2), m.group(3)
         p = API_PULLS.search(c["endpoint"])
-        if not p:
-            continue
-        if not p.group(3) and c["method"] == "POST":
+        if p and not p.group(3) and c["method"] == "POST":
             return "create_pull_request", p.group(1), p.group(2), ""
-        if _merge_of(c):
-            return "merge_pull_request", p.group(1), p.group(2), p.group(3)
     return None
 
 
 def vague_merge(cmd: str) -> bool:
-    """gh api の PUT で、行き先が …/pulls/<何か>/merge なのに、リポジトリか番号を読めない書き方（{owner}/{repo}、変数）か。
+    """gh api の PUT で、行き先が …/pulls/<何か>/merge なのに、リポジトリか番号を読めない書き方（{owner}/{repo}、変数）か。マージの予約の行き先も同じに見る。
     読めないと、どの PR のマージか分からず、判定なしで通る。マージしたかを見るだけの GET は入れない。"""
-    return any(c["method"] == "PUT" and MERGE_PATH.search(c["endpoint"]) and not _merge_of(c) for c in _calls(cmd))
+    return any(((c["method"] == "PUT" and MERGE_PATH.search(c["endpoint"])) or (c["method"] not in NOT_A_RESERVE and AUTO_PATH.search(c["endpoint"])))
+               and not _merge_of(c) for c in _calls(cmd))
 
 
 def writes_before_merge(cmd: str) -> bool:
@@ -139,6 +149,85 @@ def writes_before_merge(cmd: str) -> bool:
         if c["method"] != "GET":
             return True
     return False
+
+
+# 手元の端末の形（gh pr merge）。クラウドのセッションでは GraphQL が断られて動かないが、手元では動くので、gh api のマージと同じに判定する
+GH_PR_MERGE = re.compile(r"\bgh\s+pr\s+merge\b[^\n;|&]*")
+PR_URL = re.compile(r"https?://[^/\s]+/([\w.-]+)/([\w.-]+)/pull/(\d+)(?:[/?#].*)?")
+# gh pr merge のオプションのうち、次の語を値に取る物（値を、PR の番号と取り違えない。gh 2.89.0 の gh pr merge --help）
+PR_MERGE_VALUE_FLAGS = ("-R", "--repo", "-A", "--author-email", "-b", "--body", "-F", "--body-file", "-t", "--subject", "--match-head-commit")
+PR_MERGE_NOT_A_MERGE = ("--help", "--disable-auto")
+# ヒアドキュメントの中身は、ファイルに書く文なので読まない（文書に書いた例の gh pr merge <n> を、マージとして止めない）。シェルに渡す物は、動くので読む
+HEREDOC = re.compile(r"((?<!<)<<-?[ \t]*(['\"]?)\\?(\w+)\2[^\n]*)\n.*?^[ \t]*\3[ \t]*$", re.S | re.M)
+SHELL_FED = re.compile(r"(?:^|[\s;&|(])(?:ba|da|z|k)?sh(?:[ \t]+-\w+)*[ \t]*$")
+
+
+def _without_heredocs(cmd: str) -> str:
+    def drop(m):
+        line = cmd[:m.start()].rsplit("\n", 1)[-1]
+        return m.group(0) if SHELL_FED.search(line) else m.group(1)
+    return HEREDOC.sub(drop, cmd)
+
+
+def gh_pr_merges(cmd: str) -> list:
+    """コマンドの中の gh pr merge の呼び出しごとに {"repo", "number", "sha", "before"}。マージでない物（--help、予約を外す --disable-auto）は入れない。
+
+    repo は、-R か PR の URL に書いてあれば owner/repo、無ければ空（呼ぶ側が、今の木の origin で補う）。number は、数字か PR の URL で書いてあればその番号で、
+    書いていない形（今のブランチの PR）・ブランチの名前・変数なら空（どの PR か読めない）。sha は --match-head-commit の値。
+    before は、その呼び出しより前の文（引用の中は伏せてある）。引用の中の語と、ファイルに書くヒアドキュメントの中身は、文章なので見ない。
+    """
+    saved = []
+
+    def keep(m):
+        saved.append(m.group(0))
+        return f"\x00{len(saved) - 1}\x00"
+
+    def back(text: str) -> str:
+        return re.sub(r"\x00(\d+)\x00", lambda x: saved[int(x.group(1))], text)
+
+    hidden = QUOTED.sub(keep, _without_heredocs(cmd))
+    out = []
+    for seg in GH_PR_MERGE.finditer(hidden):
+        try:
+            words = shlex.split(back(seg.group(0)))[3:]
+        except ValueError:  # 引用が閉じていない。語に分けられないので、空白で分ける
+            words = seg.group(0).split()[3:]
+        repo = sha = ""
+        targets, merge = [], True
+        it = iter(words)
+        for w in it:
+            flag, eq, value = w.partition("=")
+            if w in PR_MERGE_NOT_A_MERGE:
+                merge = False
+            elif flag in PR_MERGE_VALUE_FLAGS:
+                value = value if eq else next(it, "")
+                if flag in ("-R", "--repo"):
+                    repo = value
+                elif flag == "--match-head-commit":
+                    sha = value
+            elif w.startswith("-R") and not w.startswith("--"):
+                repo = w[2:]
+            elif not w.startswith("-"):
+                targets.append(w)
+        if not merge:
+            continue
+        first = targets[0] if targets else ""
+        url = PR_URL.fullmatch(first)
+        number = url.group(3) if url else first if first.isascii() and first.isdigit() else ""
+        parts = [p for p in (f"{url.group(1)}/{url.group(2)}" if url and not repo else repo).split("/") if p]
+        out.append({"repo": "/".join(parts[-2:]) if len(parts) >= 2 else "", "number": number,
+                    "sha": sha if HEX.fullmatch(sha) else "", "before": hidden[:seg.start()]})
+    return out
+
+
+def writes_before_pr_merge(cmd: str) -> bool:
+    """同じコマンドの中で、gh pr merge より前に、push かほかの書き込み（gh api の GET でない呼び出し）があるか。gh pr merge が 2 つ以上あるか。
+    あると、フックが判定したあとに PR の先頭が変わるか、判定していない PR がマージされる。"""
+    merges = gh_pr_merges(cmd)
+    if not merges:
+        return False
+    before = merges[0]["before"]
+    return len(merges) > 1 or bool(PUSH.search(before)) or any(c["method"] != "GET" for c in _calls(before))
 
 
 # Actions の無いリポジトリの根拠は、書いた文ではなく、記録の中のツールの結果（head の commit の check-runs）で見る。

@@ -150,7 +150,10 @@ class Judge(unittest.TestCase):
         rows, actions = judge(sessions, triggers, NOW)
         self.assertEqual([a["id"] for a in actions["check"]], ["s_nolimit"])
         self.assertEqual([a["id"] for a in actions["nudge"]], ["s_known"])  # 理由が一覧にあれば、これまでどおり
-        for detail, verdict in (("You've hit your weekly limit", "上限で止まった"), ("rejected", "上限で止まった"), ("tool error: exit 1", "落ちた")):
+        # 上限の文は、週の上限のほかに、5 時間の上限の形でも届く。上限と読めないと、上限で止まったセッションを催促する
+        for detail, verdict in (("You've hit your weekly limit", "上限で止まった"), ("rejected", "上限で止まった"), ("tool error: exit 1", "落ちた"),
+                                ("You've hit your 5-hour limit · resets 4:20pm (UTC)", "上限で止まった"), ("usage limit reached", "上限で止まった"),
+                                ("the time limit of the test was 5 hours", "落ちた")):
             rows, actions = judge(sessions, triggers, NOW, details={"s_nolimit": detail})
             self.assertEqual({r[0]: r[2] for r in rows}["理由の無い落ちた"], verdict, detail)
             self.assertEqual(actions["check"], [], detail)

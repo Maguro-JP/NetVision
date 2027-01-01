@@ -377,7 +377,7 @@ def main():
                           "applied": a.apply}, ensure_ascii=False, indent=2))
         return 0 if not (add or upd or h_add or h_upd or guards or missing or fixed or agents or others) else (0 if a.apply else 1)
 
-    if not add and not upd and not h_add and not h_upd and not guards and not missing and not fixed and not agents:
+    if not add and not upd and not h_add and not h_upd and not guards and not missing and not fixed and not agents and not others:
         return 0          # 差分なし。何も言わない
 
     # 向きが読めるように書く。Ciel が元で、対象リポジトリに入れる

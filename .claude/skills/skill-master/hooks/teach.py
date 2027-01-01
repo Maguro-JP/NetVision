@@ -15,6 +15,7 @@ docs/knowledge/tech/ の「スキルが呼ばれない原因」）。SKILL.md �
                     （始まりの差し込みの目安に、空きが少ない）。知らせた控えを空にする
   UserPromptSubmit  ユーザーの一言に当たるスキル（名前がそのまま書かれた物と、場面の表 .claude/hooks/skill-nudge.sh が
                     出した物）のうち、まだ呼んでいない物を 1 行で知らせる。「/名前」で始まる一言は、呼んだ物として控える
+                    裏の処理の通知とエージェントの報告（包み）、文脈をまとめ直した続きの文は、一言と読まない
   PreToolUse        これからの呼び出しの場面（references/scenes.tsv）に当たるスキルを、まだ呼んでいなければ、
                     一覧では切れている description の全文と一緒に知らせる。git のコマンドは、シェルの語に分けて読む
   PostToolUse       Skill（呼んだ）と、Read（SKILL.md の全文を読んだ）を控える。ReadNotifications（ルーティンの文）は、
@@ -61,7 +62,29 @@ PRINTS = ("echo", "printf")   # 引数を出すだけのコマンド（引数の
 LEAD = ("{", "}", "!", "then", "do", "else", "elif", "if", "while", "until", "time", "nohup", "exec", "command", "sudo", "env")   # プログラムの前に置く語
 RUNNER = re.compile(r"(?:\S*/)?(?:python[\d.]*|bash|sh|zsh|node)")   # スクリプトを動かす起動役（場面は、動かされるスクリプトの側から読む）
 FIRED = re.compile(r"This task fired at|Fired by routine|origin: scheduled trigger")
-NOTE = re.compile(r"<task-notification>.*?</task-notification>", re.S)   # 裏の処理の通知の包み（中の状態の語や説明を、ユーザーの一言と読まない）
+# ユーザーの一言でない物。裏の処理の通知と、エージェントの報告は、包みごと読まない（中の状態の語やスキルの名前を、一言と読まない）。
+# 包みの外に書かれた一言は読む。文脈をまとめ直した続きの文は、機械が書いた要約なので、全部を読まない
+WRAP = re.compile(r"<(task-notification|agent-message)\b[^<>]{0,200}>")
+SUMMARY = "This session is being continued from a previous conversation"
+
+
+def spoken(text: str) -> str:
+    """包みの外の文。前から 1 回たどる（長い文で固まらない）。閉じていない包みは、終わりまでを包みの中として読まない。"""
+    if text.lstrip().startswith(SUMMARY):
+        return ""
+    out, i = [], 0
+    while True:
+        m = WRAP.search(text, i)
+        if not m:
+            out.append(text[i:])
+            break
+        out.append(text[i:m.start()])
+        end = "</" + m.group(1) + ">"
+        j = text.find(end, m.end())
+        if j < 0:
+            break
+        i = j + len(end)
+    return " ".join(out)
 INTRO = "スキル: 場面に当たる物は、作業の前に Skill ツールで呼ぶ（Read で読むと、まとめ直しで消える。使い方は skill-master）"
 
 
@@ -125,6 +148,7 @@ def mark(st: dict, name: str, via: str, ev: dict, whole: bool = True) -> None:
     if via == "Read" and isinstance(cur, dict) and cur.get("via") == "Skill" and cur.get("h") == sk.digest(name):
         return
     st["loaded"][name] = {"t": round(time.time()), "via": via, "h": sk.digest(name)}
+    st.get("told", {}).pop(name, None)   # 呼んだら、知らせた控えを外す（残すと、呼んだあとに中身が変わっても、もう 1 回知らせない）
 
 
 def pick(st: dict, names) -> list:
@@ -386,8 +410,8 @@ def on_start(ev: dict) -> str:
 
 
 def on_prompt(ev: dict, st: dict) -> str:
-    text = NOTE.sub(" ", str(ev.get("prompt") or ""))
-    if not text.strip():   # 通知だけの回（状態の語 pending で、同じ名前のスキルを知らせた例がある）
+    text = spoken(str(ev.get("prompt") or ""))
+    if not text.strip():   # 通知や報告だけの回（状態の語 pending や、報告に並んだスキルの名前で、場面に当たらないスキルを知らせた例がある）
         return ""
     have = sk.installed()
     m = re.match(r"\s*/([\w:-]+)", text)

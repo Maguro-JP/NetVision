@@ -12,6 +12,27 @@ try:
     prompt = json.loads(RAW).get("prompt", "") or ""
 except Exception:
     prompt = RAW
+# ユーザーの一言だけを読む。裏の処理の通知とエージェントの報告は包みごと、文脈をまとめ直した続きの文は全部を、読まない
+# （報告や通知に並んだ語で、場面に当たらない行を出していた）。包みの外に書かれた一言は読む。閉じていない包みは、終わりまでを読まない。
+# 前から 1 回たどる（長い文で固まらない）。同じ読み方が、skill-master の teach.py（spoken）にある
+WRAP = re.compile(r"<(task-notification|agent-message)\b[^<>]{0,200}>")
+def spoken(text):
+    if text.lstrip().startswith("This session is being continued from a previous conversation"):
+        return ""
+    out, i = [], 0
+    while True:
+        m = WRAP.search(text, i)
+        if not m:
+            out.append(text[i:])
+            break
+        out.append(text[i:m.start()])
+        end = "</" + m.group(1) + ">"
+        j = text.find(end, m.end())
+        if j < 0:
+            break
+        i = j + len(end)
+    return " ".join(out)
+prompt = spoken(prompt)
 # (入力に当たる語, 出す行)。語は正規表現。全部に当たる行は無い。
 TABLE = [
     (r"PR|プルリク|push|マージ|merge", "PR を作る前・マージの前→solo-pr-flow「出す前の検証」（precheck.py を通し、通って Actions も通ったら聞かずに作ってマージする。❓ で聞くのは方針で要るとき、他の人が関わるとき、Release とタグ、取り返しのつかない操作だけ。購読の解除はマージのあと）"),

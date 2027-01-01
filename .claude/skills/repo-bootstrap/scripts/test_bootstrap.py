@@ -12,12 +12,59 @@
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 BOOTSTRAP = Path(__file__).resolve().parent / "bootstrap.sh"
+
+
+class PublicRepoCi(unittest.TestCase):
+    """公開のリポジトリに置く CI と、ひな形の設定が呼ぶ起動役が、置いたままの形で動くことを確かめる（B-136）。
+
+    置いた CI が最初の push で落ちる、置いた設定のフックが全部動かない、のどちらも、土台を置いた人には原因が見えない。
+    """
+
+    def bootstrap(self, files: dict) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        t = Path(tmp.name)
+        repo = t / "repo"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, env=env)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/o/r.git"], check=True, capture_output=True, env=env)
+        for name, body in files.items():
+            (repo / name).write_text(body, encoding="utf-8")
+        # 公開範囲の問い合わせ（gh api repos/o/r --jq .private）には、公開（false）と答える。外には出ない
+        (t / "bin").mkdir()
+        (t / "bin" / "gh").write_text("#!/bin/sh\necho false\n", encoding="utf-8")
+        (t / "bin" / "gh").chmod(0o755)
+        (t / "no-ciel").mkdir()
+        env = dict(env, CIEL=str(t / "no-ciel"), PATH=str(t / "bin") + os.pathsep + env.get("PATH", ""))
+        r = subprocess.run(["bash", str(BOOTSTRAP), str(repo)], capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return repo
+
+    def test_node_checks_are_joined_with_and(self):
+        pkg = json.dumps({"scripts": {"lint": "eslint .", "typecheck": "tsc --noEmit", "test": "node --test"}})
+        ci = (self.bootstrap({"package.json": pkg}) / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+        self.assertIn("      - run: npm run lint && npm run typecheck\n", ci)
+        self.assertNotIn("@@", ci)
+
+    def test_python_ci_installs_the_checker_it_runs(self):
+        ci = (self.bootstrap({"pyproject.toml": "[tool.ruff]\nline-length = 100\n"}) / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+        self.assertIn("      - run: ruff check .\n", ci)
+        self.assertRegex(ci, r"pip install [^\n]*\bruff\b")
+
+    def test_every_launcher_the_settings_call_is_placed(self):
+        repo = self.bootstrap({"package.json": json.dumps({"scripts": {"test": "node --test"}})})
+        settings = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        called = {m for groups in settings["hooks"].values() for g in groups for h in g["hooks"]
+                  for m in re.findall(r"\.claude/hooks/[\w.-]+\.sh", h["command"])}
+        self.assertIn(".claude/hooks/run.sh", called)
+        self.assertEqual(sorted(c for c in called if not os.access(repo / c, os.X_OK)), [])
 # 同じ入力の、JSON の書き方。JSON は区切りの前後に空白や改行を入れてよいので、フックはどの書き方でも同じに動く
 WRITINGS = {
     "空白無し": lambda e: json.dumps(e, separators=(",", ":")),

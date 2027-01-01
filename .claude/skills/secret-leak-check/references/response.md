@@ -92,14 +92,14 @@ git push --force origin --tags
 
 ```yaml
 - name: Secret scan
-  run: skills/secret-leak-check/scripts/scan.py --diff origin/main..HEAD
+  run: .claude/skills/secret-leak-check/scripts/scan.py --diff origin/main..HEAD
 ```
 
 4. pre-commit フックを置く
 
 ```bash
 #!/bin/sh
-exec skills/secret-leak-check/scripts/scan.py --diff
+exec .claude/skills/secret-leak-check/scripts/scan.py --diff
 ```
 
 ## やってはいけないこと

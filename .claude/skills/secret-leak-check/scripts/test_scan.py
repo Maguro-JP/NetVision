@@ -46,6 +46,43 @@ class Scan(unittest.TestCase):
         r = subprocess.run([sys.executable, "-I", str(SCAN), *args], cwd=self.repo, capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout + r.stderr
 
+    def test_a_range_git_cannot_read_is_not_reported_as_clean(self):
+        """git が失敗したら、読めていないと言って終了コード 3 で終わる。空の出力を「検出なし」に見せない。
+
+        戻ると、範囲の名前を間違えた検査（無いブランチ、取っていない origin/main）が通り、鍵を見ないまま push される。
+        """
+        self.write("a.py", f'x = 1\nTOKEN = "{KEY}"\n')
+        self.commit("key")
+        for rng in ("no-such-ref", "no-such-ref..HEAD", "HEAD..no-such-ref"):
+            with self.subTest(rng=rng):
+                code, out = self.scan("--diff", rng)
+                self.assertEqual(code, 3, out)
+                self.assertIn("読めない", out)
+                self.assertNotIn("検出なし", out)
+        code, out = self.scan("--diff", "HEAD~1..HEAD")  # 読める範囲は、今までどおり見つける
+        self.assertEqual(code, 1, out)
+
+    def test_outside_a_repository_the_diff_and_the_history_are_not_reported_as_clean(self):
+        """リポジトリの外では、差分と履歴は読めない。作業ツリーだけは、ファイルをじかに読む。"""
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.py").write_text(f'TOKEN = "{KEY}"\n', encoding="utf-8")
+            env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(Path(d).resolve().parent))  # 上のディレクトリのリポジトリを拾わせない
+            for mode, want in (("--diff", 3), ("--history", 3), ("--tree", 1)):
+                with self.subTest(mode=mode):
+                    r = subprocess.run([sys.executable, "-I", str(SCAN), mode], cwd=d, capture_output=True, text=True, timeout=60, env=env)
+                    self.assertEqual(r.returncode, want, r.stdout + r.stderr)
+                    self.assertNotIn("検出なし", r.stdout)
+
+    def test_a_staged_key_is_found_before_the_first_commit(self):
+        """コミットがまだ無いリポジトリでも、git add した物を見る（HEAD が無くて差分が取れないことを、検出なしに見せない）。"""
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=d, check=True, capture_output=True, env=GIT_ENV)
+            (Path(d) / "a.py").write_text(f'TOKEN = "{KEY}"\n', encoding="utf-8")
+            subprocess.run(["git", "add", "a.py"], cwd=d, check=True, capture_output=True, env=GIT_ENV)
+            r = subprocess.run([sys.executable, "-I", str(SCAN), "--diff"], cwd=d, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("a.py", r.stdout)
+
     def test_a_key_is_found_in_the_tree_and_in_the_diff_and_is_not_printed_in_full(self):
         self.write("a.py", f'x = 1\nTOKEN = "{KEY}"\n')
         for mode in ("--tree", "--diff"):

@@ -23,7 +23,8 @@ from pathlib import Path
 WORDS = re.compile(r"並列|並行|同時に|それぞれ|手分け|(?:全部の|全|各|複数の)リポジトリ")
 ITEM = re.compile(r"(?m)^\s*(?:\d+\s*[.)．、:：]|[①-⑳・]|[-*+]\s)\s*\S")
 REQUEST = re.compile(r"(?:して|しろ|やれ|くれ|ください|ように|すること|する|直す|作る|改善|切り替える|入れる|足す|消す|せ|け|て|(?<!の)で)$")
-SYSTEMISH = re.compile(r"<task-notification>|^\s*Stop hook feedback|<wake reason=")
+# 人の発言でない物（裏の処理の通知、エージェントの報告、フックの差し戻し）。報告に並んだ番号付きの行を、ユーザーの指示と数えない
+SYSTEMISH = re.compile(r"<task-notification>|<agent-message\b|^\s*Stop hook feedback|<wake reason=")
 CHILD = re.compile(r"セッションやルーティンを作らない|親のセッションから分けた 1 本")
 # ユーザーがセッションを増やさないと決めた言い方。あとの発言で「並列で」と言い直されたら、新しい方に従う
 NO_SPLIT = re.compile(r"セッションを(?:勝手に)?(?:増やさない|増やすな|立てない|立てるな|作らない|作るな)|子のセッションを(?:立てない|立てるな|作らない|作るな|増やさない)"

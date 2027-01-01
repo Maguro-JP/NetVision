@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """vuln_scan.py を、作った中身で確かめる。悪い例は文字列を分けて書き、このファイル自身が検査に引っかからないようにする。"""
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -455,6 +457,81 @@ class BundledSemgrepRules(unittest.TestCase):
         self.assertEqual(data.get("errors"), [], data.get("errors"))
         lines = sorted(x["start"]["line"] for x in data["results"] if x["check_id"].endswith("js-child-process-exec"))
         self.assertEqual(lines, [2, 3, 4, 5])
+
+
+# 偽の semgrep。渡された引数を控え、見たファイルを、本物と同じ形（paths.scanned）で出す
+FAKE_SEMGREP = """import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_SEMGREP_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(args) + "\\n")
+if os.environ.get("FAKE_SEMGREP_FAIL") == "1":
+    sys.exit(2)
+seen = [a for a in args if a.endswith((".js", ".py")) and a != os.environ.get("FAKE_SEMGREP_SKIP")]
+print(json.dumps({"results": [], "errors": [], "paths": {"scanned": seen}}))
+"""
+
+
+class SemgrepTargets(unittest.TestCase):
+    """semgrep に渡すファイルと、semgrep が見なかったファイルの補い。
+
+    偽の semgrep で確かめるので、本物が入っていない環境（CI）でも同じに動く。本物が入っている環境では、
+    Patterns の test_a_long_line_ends_in_seconds が、時間を見る。
+    """
+
+    SQL = "db.query('SELECT * FROM t WHERE id = ' + id);"
+
+    def scan(self, files: dict, **env):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as bin_dir:
+            for name, text in files.items():
+                (Path(d) / name).write_text(text, encoding="utf-8")
+            exe = Path(bin_dir) / "semgrep"
+            exe.write_text("#!" + sys.executable + "\n" + FAKE_SEMGREP, encoding="utf-8")
+            exe.chmod(0o755)
+            log = Path(bin_dir) / "calls.jsonl"
+            with mock.patch.dict(os.environ, dict(env, PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""), FAKE_SEMGREP_LOG=str(log))):
+                os.environ.pop("CODE_CHECK_NO_TOOLS", None)
+                findings, used, _ = vuln_scan.scan(Path(d), sorted(files), use_ruff=False, diff_mode=True)
+            calls = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.is_file() else []
+        return findings, used, calls
+
+    def sql(self, findings):
+        return {(f.path, f.id) for f in findings if f.id == "V10"}
+
+    def test_minified_files_go_to_the_regex_and_not_to_semgrep(self):
+        # まとめられた配布物（1 行が長い）を semgrep に渡すと、1 本に 40 秒から 150 秒以上かかった。渡さずに、正規表現で見る
+        findings, used, calls = self.scan({"app.js": "const a = 1;\nconsole.log(a);\n", "min.js": "x=1;" * 5000 + self.SQL + "\n"})
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("app.js", calls[0])
+        self.assertNotIn("min.js", calls[0])
+        self.assertEqual(self.sql(findings), {("min.js", "V10")})
+        self.assertTrue(any("見なかった 1 本" in u for u in used), used)
+        # 渡す物が 1 本も無い回は、semgrep を呼ばない
+        findings, _, calls = self.scan({"min.js": "x=1;" * 5000 + self.SQL + "\n"})
+        self.assertEqual(calls, [])
+        self.assertEqual(self.sql(findings), {("min.js", "V10")})
+
+    def test_files_semgrep_did_not_see_go_to_the_regex(self):
+        # semgrep が入っていると、JS は semgrep が見る物として、正規表現を掛けない。semgrep が失敗した回と、
+        # semgrep が見なかったファイル（大きすぎる、読めない）は、何の検査も受けていなかった
+        src = {"a.js": "const id = req.query.id;\n" + self.SQL + "\n", "b.js": "const a = 1;\nconsole.log(a);\n"}
+        for env in ({"FAKE_SEMGREP_FAIL": "1"}, {"FAKE_SEMGREP_SKIP": "a.js"}):
+            with self.subTest(env=env):
+                findings, _, calls = self.scan(src, **env)
+                self.assertTrue(calls)
+                self.assertEqual(self.sql(findings), {("a.js", "V10")})
+        # semgrep が全部を見た回は、正規表現を重ねない（同じ所を 2 回出さない）
+        findings, used, calls = self.scan(src)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(self.sql(findings), set())
+        self.assertFalse(any("見なかった" in u for u in used), used)
+
+    def test_what_counts_as_minified(self):
+        # 決め方は semgrep の説明と同じ（空白が 7% より少ないか、1 行の平均が 1,000 バイトを超える）
+        self.assertTrue(vuln_scan.minified("x=a+b;" * 400 + "\n"))                 # 空白が無い
+        self.assertTrue(vuln_scan.minified("x = a + b; " * 200 + "\n"))            # 1 行が 2,200 バイト
+        self.assertFalse(vuln_scan.minified("const a = 1;\nconsole.log(a);\n"))
+        self.assertFalse(vuln_scan.minified(("x = a + b;\n") * 5000))              # 大きくても、行が短い
+        self.assertFalse(vuln_scan.minified(""))
 
 
 class BadRoot(unittest.TestCase):

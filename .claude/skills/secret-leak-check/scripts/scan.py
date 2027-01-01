@@ -6,10 +6,10 @@
   scan.py --diff <base>..<head>  指定範囲の差分
   scan.py --history           全コミットの履歴（公開前・公開後の確認用）
 
-検出があれば終了コード 1。誤検知は行末に `secret-leak-check: ignore` を書くか、
+検出があれば終了コード 1。git が失敗して読めなかったとき（無い範囲、リポジトリの外）は終了コード 3 で、「検出なし」とは出さない。誤検知は行末に `secret-leak-check: ignore` を書くか、
 .secretignore に glob を並べて抑止する。
 """
-import argparse, locale, math, re, subprocess, sys, os
+import argparse, locale, math, re, subprocess, sys
 from pathlib import Path
 
 # ---- ルール ---------------------------------------------------------------
@@ -141,8 +141,20 @@ def redact(s: str) -> str:
     return s[:6] + "…" + s[-4:] if len(s) > 14 else s[:3] + "…"
 
 
-def run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, errors="replace").stdout
+class Unreadable(Exception):
+    """git が失敗して、見る物を読めなかった。"""
+
+
+def git_error(stderr: str, code: int) -> str:
+    return (stderr.strip().splitlines() or [f"終了コード {code}"])[0][:200]
+
+
+def run(cmd, must=False):
+    """コマンドの出力。must が真なら、失敗を Unreadable にする（読めなかったことを、空の出力に見せない）。"""
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    if must and r.returncode != 0:
+        raise Unreadable(f"{' '.join(cmd[:2])}: {git_error(r.stderr, r.returncode)}")
+    return r.stdout
 
 
 def ls_files(*args):
@@ -194,7 +206,10 @@ def iter_added(globs, rev, command, *args):
     として飛ばし、中身に書かれた名前で、続く行を別のファイルの物として読んでしまう。
     行は改行（LF）だけで分ける。中身にある CR などで分けると、行の途中から後ろを見出しに見せられる。
     """
-    out = subprocess.run(["git", command, *DIFF_FORMAT, *args], capture_output=True).stdout
+    r = subprocess.run(["git", command, *DIFF_FORMAT, *args], capture_output=True)
+    if r.returncode != 0:  # 無い範囲やリポジトリの外では、git は何も出さずに失敗する。空の差分として読むと「検出なし」になる
+        raise Unreadable(f"git {command}: {git_error(r.stderr.decode(errors='replace'), r.returncode)}")
+    out = r.stdout
     path, ln, in_hunk, binary = "?", 0, False, False
     for line in out.decode(locale.getpreferredencoding(False), "replace").split("\n"):
         if line.startswith("diff --"):
@@ -222,13 +237,16 @@ def iter_binary(globs, rev, command, *args):
     取り出せないので、足された・変わったファイルの全部の行を見る。消したファイルは見ない。
     rev が None なら作業ツリーのファイル、あれば「rev:名前」の版を読む。
     """
-    names = run(["git", command, "--numstat", "-z", "--no-renames", "--diff-filter=d", *args]).split("\0")
+    names = run(["git", command, "--numstat", "-z", "--no-renames", "--diff-filter=d", *args], must=True).split("\0")
     top = run(["git", "rev-parse", "--show-cdup"]).strip() if rev is None else ""
     for path in (n[4:] for n in names if n.startswith("-\t-\t")):
         if ignored(path, globs):
             continue
         if rev is not None:
-            data = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], capture_output=True).stdout
+            blob = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], capture_output=True)
+            if blob.returncode != 0:
+                raise Unreadable(f"git cat-file: {rev[:12]}:{path} を読めない")
+            data = blob.stdout
         else:
             try:
                 data = Path(top, path).read_bytes()
@@ -261,6 +279,10 @@ def iter_tree(globs):
 def iter_diff(globs, rng=None):
     # 範囲が「..」を含まないときは、作業ツリーとの比較。git diff は追跡していないファイルを出さないので、足して見る。
     # コミットの範囲（base..head）を聞かれたときは、その範囲に無い手元のファイルを混ぜない
+    run(["git", "rev-parse", "--git-dir"], must=True)  # リポジトリの外では差分を読めない。空の出力を「検出なし」に見せない
+    if not rng and subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], capture_output=True).returncode != 0:
+        # コミットがまだ無いリポジトリでは、HEAD との差分が取れない。空の木と比べて、git add した物を全部見る
+        rng = run(["git", "hash-object", "-t", "tree", "/dev/null"], must=True).strip()
     if not rng or ".." not in rng:
         yield from iter_files(untracked(), globs)
         head = None
@@ -270,7 +292,7 @@ def iter_diff(globs, rng=None):
 
 
 def iter_history(globs):
-    for sha in run(["git", "rev-list", "--all"]).split():
+    for sha in run(["git", "rev-list", "--all"], must=True).split():
         for path, _, line in iter_added(globs, sha, "show", "--format=", sha):
             yield f"{sha[:8]}:{path}", 0, line
 
@@ -291,17 +313,24 @@ def main():
     else:
         src, label = iter_tree(globs), "作業ツリー"
 
-    seen, findings = set(), []
-    for path, ln, line in src:
-        for name, sev, hit in scan_line(line):
-            k = (path, name, hit)
-            if k in seen:
-                continue
-            seen.add(k)
-            findings.append((sev, path, ln, name, hit))
+    seen, findings, unread = set(), [], ""
+    try:
+        for path, ln, line in src:
+            for name, sev, hit in scan_line(line):
+                k = (path, name, hit)
+                if k in seen:
+                    continue
+                seen.add(k)
+                findings.append((sev, path, ln, name, hit))
+    except Unreadable as e:
+        unread = str(e)
 
     print(f"== secret-leak-check: {label} ==")
+    if unread:  # 読めなかったことを、0 件に見せない。ここまでに見つけた物は、下に出す
+        print(f"  ❌ 読めない: git が失敗したので、全部は見ていない（{unread}）。範囲の名前（ブランチ、コミット）と、リポジトリの中で動かしているかを確かめる")
     if not findings:
+        if unread:
+            return 3
         print("  検出なし")
         return 0
 
@@ -314,7 +343,7 @@ def main():
     high = sum(1 for f in findings if f[0] == "high")
     print(f"\n  重大 {high} / 注意 {len(findings)-high}")
     print("  本物なら まず鍵をローテート、次に履歴から除去。順序を逆にしない。")
-    return 1
+    return 3 if unread else 1
 
 
 if __name__ == "__main__":

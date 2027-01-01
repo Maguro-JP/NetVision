@@ -124,7 +124,7 @@ PR の出し方の問題なので、対応が違う。
 足したら、当たるべき文と当たってはいけない文の両方で試す。
 
 ```bash
-scripts/inspect.py /path/to/repo
+.claude/skills/workspace-policy/scripts/inspect.py /path/to/repo
 ```
 
 **誤って拾うルールは、ないルールより悪い。** 規約にないことを理由に

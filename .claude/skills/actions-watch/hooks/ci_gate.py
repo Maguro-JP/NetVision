@@ -26,7 +26,7 @@ import ci_state  # noqa: E402
 MERGE_Q = re.compile(r"^[❔❓?][^\n]*(マージ(して|し、|する|を|可)|merge (it|this|the pr)|マージしてよい)[^\n]*", re.M | re.I)
 NO_ACTIONS = re.compile(r"Actions\s*(は|が)\s*無い|Actions\s*(は|が)\s*ない")
 PRECHECK_NG = re.compile(r"^\s*❌[^\n]*precheck", re.M | re.I)
-RESULT = re.compile(r"[❕🔵❗!✅❌🟡★].*(Actions|チェック|check).*(通った|通りました|落ちた|落ちました|失敗|成功|green|red)", re.I)
+RESULT = re.compile(r"[❕🔵❗!✅❌🟡★].*(Actions|チェック|check).*(通った|通りました|落ちた|落ちました|取り消された|取り消されました|失敗|成功|green|red)", re.I)
 
 
 def assistant_texts_after(path: str, start_line: int):
@@ -99,7 +99,7 @@ def main() -> int:
     turn_events = [e for e in st["events"] if e["line"] >= turn["line"] and e["status"] in ("通った", "落ちた")]
     if turn_events and not RESULT.search(mine):
         e = turn_events[-1]
-        reasons.append(f"Actions の通知（{e['pr']} {e['sha'][:7]} {e['status']}）を受けたのに結果を書いていない。✅ Actions: 通った か ❌ Actions: 落ちた を 1 行書き、通ったら聞かずにマージ（方針が人の返事を求めるときだけ ❓）、落ちたら ci-triage（actions-watch）")
+        reasons.append(f"Actions の通知（{e['pr']} {e['sha'][:7]} {e['status']}）を受けたのに結果を書いていない。✅ Actions: 通った か ❌ Actions: 落ちた（取り消された実行は ❌ Actions: 取り消された）を 1 行書き、通ったら聞かずにマージ（方針が人の返事を求めるときだけ ❓）、落ちたら ci-triage（actions-watch）")
     # 4. 落ちた precheck を、数を書いて出したのに、結果を書いていない（ツールを呼ぶ前の文は記録に残らないので、ターンの最後の文で見る）
     if any(a.get("ack") and a["line"] > turn["line"] for a in st["acts"]) and not PRECHECK_NG.search(mine):
         reasons.append("落ちた precheck を、数を書いて出している。返答に「❌ precheck: <リポジトリの名前> は N/M（落ちた段と理由）」を 1 行書く（actions-watch）")

@@ -111,7 +111,7 @@ write_hook() {  # $1=ファイル名 $2=見出し $3...=コマンド
   chmod +x "$f"; placed+=(".claude/hooks/$name（${*:-コマンド未検出}）")
 }
 # 言語ルールの差し込みと、応答の韓国語混入の検査。中身は固定なのでコピーする
-for h in lang-rule.sh lang-check.sh skill-nudge.sh pr-nudge.sh lessons.sh; do
+for h in run.sh lang-rule.sh lang-check.sh skill-nudge.sh pr-nudge.sh lessons.sh; do
   if [ -f "$dest/.claude/hooks/$h" ]; then kept+=(".claude/hooks/$h（既にある）")
   else cp "$tpl/hooks/$h" "$dest/.claude/hooks/$h"; chmod +x "$dest/.claude/hooks/$h"; placed+=(".claude/hooks/$h"); fi
 done
@@ -160,7 +160,8 @@ elif [ ${#tests[@]} -gt 0 ] && [ ! -f "$dest/.github/workflows/test.yml" ]; then
   case "$lang" in
     node|python)
       mkdir -p "$dest/.github/workflows"
-      sed -e "s|@@TEST@@|${tests[0]}|" -e "s|@@CHECKS@@|${checks[*]:-true}|" \
+      joined="${checks[0]:-true}"; for c in "${checks[@]:1}"; do joined+=" \\&\\& $c"; done  # sed の置き換えの側では、& を \& と書く
+      sed -e "s|@@TEST@@|${tests[0]}|" -e "s|@@CHECKS@@|${joined}|" \
           "$tpl/ci-$lang.yml" > "$dest/.github/workflows/test.yml"
       # lockfile が無いと npm ci は失敗する
       if [ "$lang" = node ] && [ ! -f "$dest/package-lock.json" ]; then
@@ -177,4 +178,4 @@ echo "置いたもの:";  for p in "${placed[@]+"${placed[@]}"}"; do echo "  $p"
 [ ${#kept[@]} -eq 0 ]  || { echo "触らなかったもの:"; for p in "${kept[@]}";  do echo "  $p"; done; }
 [ ${#notes[@]} -eq 0 ] || { echo "手でやること:";     for p in "${notes[@]}"; do echo "  $p"; done; }
 echo
-echo "次: git add -A && git commit してから、初めての PR の前に workspace-policy で方針を決める。"
+echo "次: 置いたものを名指しで git add し、git commit してから、初めての PR の前に workspace-policy で方針を決める。"

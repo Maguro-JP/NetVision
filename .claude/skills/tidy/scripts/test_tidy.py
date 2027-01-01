@@ -30,6 +30,25 @@ def judge(branches, default="main", open_heads=(), contained=(), prs=None):
 
 
 class Judge(unittest.TestCase):
+    def test_unreadable_pr_state_keeps_the_branch(self):
+        # 閉じた PR の一覧が読めないとき（API の失敗）は、落ちずに残す。読めないことを「PR が無い」と同じ文にしない
+        keep, drop = tidy.judge(["work/a"], "main", set(), set(), lambda b: None)
+        self.assertEqual((keep, drop), ([("work/a", "PR の状態を読めない")], []))
+
+    def test_lists_are_read_past_the_first_page(self):
+        # 開いている PR が 100 本を超えても、101 本目を読み落とさない（読み落とすと、PR が開いているブランチを消す側に入れる）
+        import json
+        asked = []
+
+        def fake(path, check=True):
+            asked.append(path)
+            return json.dumps([{"head": {"ref": f"b{len(asked)}-{i}"}} for i in range(100 if path.endswith("&page=1") else 1)])
+
+        self.addCleanup(setattr, tidy, "gh", tidy.gh)
+        tidy.gh = fake
+        self.assertEqual(len(tidy.pages("repos/o/r/pulls?state=open")), 101)
+        self.assertEqual(asked, ["repos/o/r/pulls?state=open&per_page=100&page=1", "repos/o/r/pulls?state=open&per_page=100&page=2"])
+
     def test_default_branch_is_never_dropped(self):
         # git branch --merged は、デフォルトブランチ自身も「含まれる」に入れて返す
         keep, drop, _ = judge(["main"], contained=["main"])

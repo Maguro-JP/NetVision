@@ -400,11 +400,30 @@ def bandit_findings(root: Path, files: list) -> list:
     return out
 
 
-def semgrep_findings(root: Path, files: list) -> list:
-    """semgrep（LGPL-2.1）。registry の p/security-audit と p/secrets を試し、取れなければ同梱の規則で動かす。"""
+def minified(text: str) -> bool:
+    """まとめられた配布物（minified）か。決め方は、semgrep の --exclude-minified-files の説明と同じにした
+    （空白が 7% より少ないか、1 行の平均が 1,000 バイトを超える。semgrep 1.190.0 の --help で、2027-01-02 に確かめた）。
+    このオプションは、その版の scan が受け付けなかったので（No such option）、semgrep に渡す前に、ここで分ける。"""
+    if not text:
+        return False
+    lines = text.count("\n") + (0 if text.endswith("\n") else 1)
+    blank = sum(text.count(c) for c in " \t\r\n")
+    return len(text.encode("utf-8", errors="replace")) / max(lines, 1) > 1000 or blank / len(text) < 0.07
+
+
+def semgrep_findings(root: Path, files: list, unseen=None) -> list:
+    """semgrep（LGPL-2.1）。registry の p/security-audit と p/secrets を試し、取れなければ同梱の規則で動かす。
+    まとめられた配布物は渡さない（1 行が数十万文字のファイルに、1 本で 40 秒から 150 秒以上かかった）。
+    渡さなかった物と、semgrep が見なかった物（失敗した回の全部、出力の paths.scanned に無い物）は、unseen に足す。呼ぶ側が正規表現で見る。"""
     exe = tools.find("semgrep")
     targets = [f for f in files if Path(f).suffix.lower() in PY | JS and not is_test(f)]
     if not exe or not targets:
+        return []
+    unseen = [] if unseen is None else unseen
+    dense = {f for f in targets if minified(read_text(root / f) or "")}
+    unseen.extend(sorted(dense))
+    targets = [f for f in targets if f not in dense]
+    if not targets:
         return []
     local = Path(__file__).resolve().parent.parent / "references" / "semgrep-rules.yml"
     base = [exe, "scan", "--json", "--quiet", "--metrics=off", "--timeout", "60", "--disable-version-check", "--no-git-ignore"]
@@ -419,7 +438,12 @@ def semgrep_findings(root: Path, files: list) -> list:
             used_cfg = "registry" if "p/security-audit" in cfg else "同梱の規則"
             break
     if data is None:
+        unseen.extend(targets)
         return []
+    scanned = (data.get("paths") or {}).get("scanned")
+    if isinstance(scanned, list):  # 大きすぎる・読めないなどで、semgrep が飛ばしたファイル
+        seen = {relpath(root, x) for x in scanned}
+        unseen.extend(f for f in targets if f not in seen)
     for r in data.get("results", []):
         rel = relpath(root, r.get("path", ""))
         row = int(r.get("start", {}).get("line", 0))
@@ -476,7 +500,6 @@ def scan(root: Path, files: list, use_ruff: bool = True, force_regex: bool = Fal
     have = {"bandit": bool(tools.find("bandit")), "semgrep": bool(tools.find("semgrep")), "ruff": use_ruff and bool(tools.find("ruff"))}
     py = [f for f in code_files(files, PY)]
     js = [f for f in code_files(files, JS)]
-    sh = [f for f in code_files(files, SH)]
     if py:
         if have["bandit"]:
             used.append("bandit"); findings += bandit_findings(root, files)
@@ -486,20 +509,25 @@ def scan(root: Path, files: list, use_ruff: bool = True, force_regex: bool = Fal
             used.append("ruff"); findings += ruff_findings(root, files)
         elif use_ruff:
             missing.append("ruff")
+    unseen = []  # semgrep に渡さなかったファイルと、semgrep が見なかったファイル。下で、正規表現で見る
     if py or js:
         if have["semgrep"]:
-            used.append("semgrep"); findings += semgrep_findings(root, files)
+            used.append("semgrep"); findings += semgrep_findings(root, files, unseen)
         else:
             missing.append("semgrep")
     covered = {".py": have["bandit"] or have["ruff"]} | {e: have["semgrep"] for e in JS}
     regex_exts = {e for e in ALL if force_regex or not covered.get(e, False)}  # .sh は常に（ツールの穴の型は shellcheck が見ない）
-    if regex_exts:
-        for rel in code_files(files, regex_exts):
+    extra = {f for f in unseen if Path(f).suffix.lower() in JS - regex_exts}  # Python は、bandit か ruff か、上の regex_exts が見る
+    if regex_exts or extra:
+        for rel in code_files(files, ALL):
+            if Path(rel).suffix.lower() not in regex_exts and rel not in extra:
+                continue
             text = read_text(root / rel)
             if text is None:
                 continue
             findings += scan_text(rel, text, is_test(rel))
-        used.append("正規表現（" + "、".join(sorted(e.lstrip(".") for e in regex_exts)) + "）")
+        names = sorted(e.lstrip(".") for e in regex_exts) + ([f"semgrep が見なかった {len(extra)} 本"] if extra else [])
+        used.append("正規表現（" + "、".join(names) + "）")
     deps = dependency_findings(root) if not diff_mode or any(Path(f).name in MANIFESTS for f in files) else []
     if diff_mode:
         for f in deps:

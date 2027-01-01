@@ -198,7 +198,7 @@ def prompt_for(b: dict, root: Path, base: str = "", now: datetime = None) -> str
     if number:
         lines.append(f"- Issue: #{number}" + (f" の {item}（入れ物の中の 1 項目です。Fixes は書きません）" if item else ""))
     if before:
-        lines += ["", (f"前の担当（{before}）は、期限を過ぎても状態を進めていません。`git ls-remote --heads origin 'claude/FIX-{bid.lower()}-*'` で"
+        lines += ["", (f"前の担当（{before}）は、期限を過ぎても状態を進めていません。`git branch --list 'claude/FIX-{bid.lower()}-*'`（手元）と `git ls-remote --heads origin 'claude/FIX-{bid.lower()}-*'`（リモート）で"
                        "前の作業のブランチを探し、あれば差分を読んで、使える所から続けます（無ければ最初から進めます）。")]
     fixes = (f"この件の Issue は #{number} です。コミットメッセージの本文に `Fixes #{number}` を 1 行書きます（マージで Issue が閉じます。Issue にコメントしない・API で閉じない）。"
              if number and not item else "")
@@ -213,10 +213,12 @@ def prompt_for(b: dict, root: Path, base: str = "", now: datetime = None) -> str
         "3. 再現するテストを先に書き、動かして落ちるのを見ます。落ちた理由がバグそのものであることを出力で確かめます（import の誤りや準備の失敗で落ちたテストは再現ではありません）",
         ("4. 最小の修正をします。原因を直し、症状を隠す手当て（例外の握りつぶし、再試行で包む、機能を外す、テストを弱める）で終えません。"
          "ついでの整理、名前の変更、関係の無い変更を混ぜません。気づいた別の不具合は直さず、最後の報告に書きます"),
-        f"5. 検査します。3 のテストが通ること、テスト一式が通ること、1 の再現の手順で症状が出なくなったことを出力で見ます。そのあと、{run} を通します",
-        (f"6. コミットして push します。コミットメッセージの先頭は「FIX {bid}: <何を直したか 1 行>」にし、リポジトリの CLAUDE.md の決まり（public での書き方、末尾の行）に従います。"
+        f"5. 検査します。3 のテストが通ること、1 の再現の手順で症状が出なくなったことを出力で見ます。そのあと、{run} を通します",
+        (f"6. コミットします（push は、下の決まりで分けます）。コミットメッセージの先頭は「FIX {bid}: <何を直したか 1 行>」にし、リポジトリの CLAUDE.md の決まり（public での書き方、末尾の行）に従います。"
          "コミットメッセージの末尾は Co-Authored-By の行だけにし、セッションの URL の行（Claude-Session:）は書きません（公開のブランチに、セッションの ID を出さないため）。"
-         f"{fixes}`git push origin HEAD:refs/heads/{branch}` で push します。force push はしません"),
+         f"{fixes}push は、親と別の機械で動いているときだけにします。`git rev-parse --git-dir` と `git rev-parse --git-common-dir` の出力が違うとき"
+         "（親と同じリポジトリの作業の木）は push しません。親が手元のブランチから取り込みます（取り込んだあとに消せないリモートのブランチを増やさないためです）。"
+         f"同じとき（別の機械の子のセッション）は `git push origin HEAD:refs/heads/{branch}` で push します。force push はしません"),
         (f"7. 帳簿の状態を書き戻します。終わったときに 1 回だけ `python3 {tool} --root {root} --set {bid} --state 確認待ち --commit <コミット>` を動かします。"
          "このパスが無い環境では、書き戻す内容を最後の報告の 1 行目に書きます。再現できなかったときは状態を変えません（すでに直っていたときは、1 の書き方で済んでいます）"),
         "",

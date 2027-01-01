@@ -100,5 +100,117 @@ class DocsCheck(unittest.TestCase):
         code, out = run(self.dir)
         self.assertEqual(code, 0, out)
 
+    def test_template_names_are_skipped_but_upper_names_are_not(self):
+        """飛ばすのは、ひな形（YYYY、NNN）だけ。大文字の名前の、無いファイルへの言及は誤りに出す。"""
+        repo(self.dir, GOOD + "\n`docs/NOPE.md` と `docs/USAGE_OLD.md` と `docs/reports/YYYY-MM-DD.md`\n")
+        code, out = run(self.dir)
+        self.assertEqual(code, 1)
+        self.assertIn("無いファイルへの言及: docs/NOPE.md", out)
+        self.assertIn("無いファイルへの言及: docs/USAGE_OLD.md", out)
+        self.assertNotIn("YYYY", out)
+
+
+TOOL = """import argparse
+ap = argparse.ArgumentParser()
+ap.add_argument("root", nargs="?")
+ap.add_argument("--md", metavar="FILE",
+                help="書き出し先")
+ap.add_argument("--all", action="store_true")
+ap.add_argument("--level", nargs="?")
+ap.add_argument("--all-files", action="store_true")
+"""
+TOOL_PATH = ".claude/skills/alpha/scripts/tool.py"
+
+
+class Commands(unittest.TestCase):
+    """スキルの文に書いたコマンドが、今のスクリプトと合っているか。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def check(self, body, extra=None):
+        files = {TOOL_PATH: TOOL, ".claude/skills/alpha/SKILL.md": "# alpha\n\n" + body + "\n"}
+        repo(self.dir, GOOD, extra={**files, **(extra or {})})
+        return run(self.dir)
+
+    def assert_clean(self, body, extra=None):
+        code, out = self.check(body, extra)
+        self.assertEqual(code, 0, out)
+        self.assertIn("誤り 0 / 注意 0", out)
+
+    def test_unknown_option_is_an_error(self):
+        for body in ("`tool.py --nope`", "`scripts/tool.py --all --nope=1`", f"```bash\npython3 {TOOL_PATH} . --nope\n```",
+                     f"```bash\ngit status && python3 {TOOL_PATH} \\\n  --nope\n```",
+                     f"```yaml\n- run: ~/Ciel/{TOOL_PATH} --nope\n```", "```\n数: `tool.py --nope` の 1 行\n```"):
+            with self.subTest(body=body):
+                code, out = self.check(body)
+                self.assertEqual(code, 1, out)
+                self.assertRegex(out, r"SKILL\.md:\d+ 無いオプション: tool\.py --nope")
+
+    def test_option_that_is_only_a_prefix_is_an_error(self):
+        code, out = self.check("`tool.py --all-file`")
+        self.assertEqual(code, 1, out)
+        self.assertIn("無いオプション: tool.py --all-file", out)
+
+    def test_shell_script_options(self):
+        sh = {".claude/skills/alpha/scripts/run.sh": "case $1 in --fast) ;; esac\n"}
+        self.assert_clean("`run.sh --fast`", sh)
+        code, out = self.check("`run.sh --slow`", sh)
+        self.assertEqual(code, 1, out)
+        self.assertIn("無いオプション: run.sh --slow", out)
+
+    def test_options_of_other_tools_are_not_checked(self):
+        for body in ("`git log --oneline`", "`tool.py --all | grep --color x`", "`tool.py --all && gh api --paginate`",
+                     "`tool.py --all; git push --tags`", "`tool.py --md \"a; b --zzz\"`", "`$(tool.py --all) --zzz`",
+                     "`ruff check tool.py --select E`", "`missing.py --zzz`", "`tool.py --help`",
+                     "```bash\ntool.py --all  # 次は --zzz\n```"):
+            with self.subTest(body=body):
+                self.assert_clean(body)
+
+    def test_same_name_in_other_skills_passes_if_any_has_it(self):
+        other = {".claude/skills/beta/scripts/dup.py": "'--one'\n", ".claude/skills/gamma/scripts/dup.py": "'--two'\n"}
+        files = {TOOL_PATH: TOOL, ".claude/skills/alpha/SKILL.md": "`dup.py --two` と `dup.py --three`\n", **other}
+        repo(self.dir, GOOD + "\n| `gamma` | g |\n", extra=files)
+        _, out = run(self.dir)
+        self.assertNotIn("dup.py --two", out)
+        self.assertIn("無いオプション: dup.py --three", out)
+
+    def test_missing_value_is_an_error(self):
+        for body in ("`tool.py --md`", "`tool.py --md --all`", "`tool.py --md | head`", "`tool.py --md && ls`", "`tool.py --md; ls`",
+                     "`$(tool.py --md)`", "`tool.py [--md]`", "```bash\ntool.py --md  # 表\n```"):
+            with self.subTest(body=body):
+                code, out = self.check(body)
+                self.assertEqual(code, 1, out)
+                self.assertRegex(out, r"SKILL\.md:\d+ 値の無いオプション: tool\.py --md")
+
+    def test_value_or_placeholder_passes(self):
+        for body in ("`tool.py --md out.md`", "`tool.py --md=out.md`", "`tool.py --md <出力先>`", "`tool.py --md <a | b>`", "`tool.py --md …`",
+                     "`tool.py --md [出力先]`", "`tool.py [--md out.md] --all`", "`tool.py --level`", "`tool.py --all`",
+                     "```bash\ntool.py --md \\\n  out.md\n```"):
+            with self.subTest(body=body):
+                self.assert_clean(body)
+
+    def test_option_defined_outside_argparse_has_no_value_check(self):
+        self.assert_clean("`raw.py --md`", {".claude/skills/alpha/scripts/raw.py": "import sys\n'--md' in sys.argv\n"})
+
+    def test_relative_path_in_fence_is_a_note(self):
+        for cmd in ("python3 scripts/tool.py --all", "scripts/tool.py --all"):
+            with self.subTest(cmd=cmd):
+                code, out = self.check(f"```bash\n{cmd}\n```")
+                self.assertEqual(code, 0, out)
+                self.assertIn("SKILL.md:4 根から動かないパス: scripts/tool.py", out)
+        code, out = self.check("```\nhooks/h.py\n```", {".claude/skills/alpha/hooks/h.py": ""})
+        self.assertIn("根から動かないパス: hooks/h.py", out)
+
+    def test_relative_path_that_runs_from_root_or_is_inline_passes(self):
+        self.assert_clean("`scripts/tool.py --all`")
+        self.assert_clean(f"```\npython3 {TOOL_PATH}\npython3 scripts/other.py\n```")
+        self.assert_clean("```\npython3 scripts/tool.py\n```", {"scripts/tool.py": TOOL})
+
+
 if __name__ == "__main__":
     unittest.main()

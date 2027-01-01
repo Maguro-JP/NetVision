@@ -60,7 +60,7 @@ description: README を魅せる形で書く・直すとき。「README を書�
 4. スクリーンショットを撮る。画面があるなら `scripts/shot.py <URL か HTML> docs/images/<名前>.png` で撮り、README の上に置く。画面が無ければ図か、使う所のコード
 5. 検査する。`scripts/readme_check.py` で全項目を見る。NG を直し、全項目を OK にする。注意は目安
 6. 公開前の連携。README と画像を、secret-leak-check の `scan.py --tree`、content-audit の `audit.py --tree`（非公開の名前、メール、ID、費用、スクリーンショットに写った物）、ja-proofread の `proofread.py`、docs-upkeep の `docs_check.py`（壊れたリンク、無いファイル）に通す。precheck が README の差分に点数を注意で出す
-7. 出す。★ で README の場所と点数を 1 行。PR とマージは solo-pr-flow（❓ への返事のあと）
+7. 出す。★ で README の場所と点数を 1 行。PR とマージは solo-pr-flow（検査と Actions が通ったら、聞かずに進める。❓ は方針で要るときだけ）
 
 ## スクリプト
 
@@ -81,5 +81,5 @@ description: README を魅せる形で書く・直すとき。「README を書�
 - 今の中身に合わせて保つ: `docs-upkeep`（docs_check.py が壊れたリンクと一覧の抜けを止める）
 - 公開前の精査: `secret-leak-check`（鍵）、`content-audit`（名前、ID、費用、スクリーンショットに写った物）
 - 画面そのもの: `ui-design`。起動の手順の形（ウィンドウで開く、CLI を見せない）: `desktop-app`
-- リポジトリ全体の管理の 9 段の 1 つ: `repo-management`
+- リポジトリ全体の管理の 12 段の 1 つ: `repo-management`
 - 取り込み元は docs/SOURCES.md（readme-generator-skill の根拠の決まり、standard-readme の節の決まり、Best-README-Template の並び）

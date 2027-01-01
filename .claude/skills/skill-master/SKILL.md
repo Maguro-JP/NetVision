@@ -70,7 +70,7 @@ SKILL.md を Read で読み直した回数は 20 本で 116 回、1 回も開か
 |---|---|
 | セッションの始め | 使い方を 1 行。始まりと再開では、この 7 日に入った・変わったスキル（配布で入った物）を続けて出す |
 | 文脈をまとめ直したあと | まとめ直す前に Skill ツールで呼んであった物を出す。Read で読んだだけの物は、消えた物として控えから外す |
-| ユーザーの一言 | 一言に当たるスキル（名前がそのまま書かれた物と、場面の表 `.claude/hooks/skill-nudge.sh` が出した物）のうち、まだ呼んでいない物を 1 行で知らせる。裏の処理の通知（task-notification の包み）は、一言と読まない |
+| ユーザーの一言 | 一言に当たるスキル（名前がそのまま書かれた物と、場面の表 `.claude/hooks/skill-nudge.sh` が出した物）のうち、まだ呼んでいない物を 1 行で知らせる。裏の処理の通知とエージェントの報告（task-notification と agent-message の包み）、文脈をまとめ直した続きの文は、一言と読まない |
 | ツールを呼ぶ前 | 呼び出しの場面（`references/scenes.tsv`。push、マージ、配布、ルーティン、セッション、スキルや README や週報を書く、画面を作る）に当たるスキルを、まだ呼んでいなければ、description の全文と一緒に知らせる。コマンドは、これから動かす物だけを読む（ヒアドキュメントの中身、引用符の中の語、読むだけのコマンドの引数は読まない） |
 | ルーティンの文が届いたとき | 文に名前が書かれたスキル（long-dev、skill-upkeep など）を、同じ形で知らせる |
 | Skill・Read のあと | Skill ツールで呼んだ物と、Read で全文を読んだ物を控える。一部だけ読んだ形（範囲を指定した Read、Bash の sed や grep）は、使われ方に数えるだけで、知らせを止めない |
@@ -96,6 +96,7 @@ python3 .claude/skills/skill-master/scripts/skills.py check
 | 1 回も出てこないスキル | その週に場面が無かったのか、場面があったのに気づかれなかったのかを、会話の記録で見る。後ろなら、description の先頭に場面が来ているかを skill-audit で見る |
 | `seen` で、見えている文字が少ないスキル | description の先頭の約 90 文字に、いちばん多い場面が入っているかを見る。description を変えるのはユーザーが決める |
 | `check` の誤り | 地図（`references/flow.tsv`）に新しいスキルを足す。フックの登録（settings.json とひな形）を足す |
+| `check` の注意「見直していないスキル」 | `skills.py review` が出す順に、実物と照らして見直し、`skills.py review --mark <名前>=<所見の数>` で記録する（skill-upkeep の 3。項目は `.claude/skills/skill-upkeep/references/review.md`） |
 
 控えは、そのコンテナの中（`~/.claude/state/skill-master/`）にあり、ほかのリポジトリのセッションの数は、ここからは読めない。
 
