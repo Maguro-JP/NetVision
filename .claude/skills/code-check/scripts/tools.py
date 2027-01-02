@@ -7,25 +7,30 @@
 使い方: tools.py [--install] [--json] [--only ruff,bandit]
 環境変数: CODE_CHECK_NO_TOOLS=1  ツールを全部無い物として扱う（正規表現の補いだけで動かすとき）
   何も付けなければ、あるものと無いものを 1 行ずつ出す
-  --install は無いものを pip（--user）と npm（-g）で入れる。sudo は使わない。入らなかったものは理由を出す
+  --install は、無いものと、入っているのに動かないものを、pip（--user）と npm（-g）で入れる。sudo は使わない。入らなかったものは理由を出す
+  依存の版を固定している物（一覧の venv）と、動かなくなった pip の物は、その道具だけの環境（venv）に入れる。開発する物の依存とぶつけないため
 環境変数: CODE_CHECK_NO_INSTALL=1  --install を無効にする（配った先で勝手に入れたくないとき）
+環境変数: CODE_CHECK_TOOLS_HOME  道具だけの環境を置く場所（無ければ ~/.local/share/code-check）
 """
 
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 # 名前、何を見るか、入れ方、実行ファイル、版を出す引数、ライセンス、使うスクリプト
+# venv の付いた物は、その道具だけの環境に入れる（依存の版を固定していて、開発する物の依存とぶつかる）
 TOOLS = [
     {"name": "ruff", "cover": "Python の構文と未定義と不具合（E9、F、B）、脆弱性の型（S）", "kind": "pip", "pkg": "ruff", "exe": "ruff",
      "ver": ["--version"], "license": "MIT", "used": "crash_check、vuln_scan、code_nudge"},
     {"name": "bandit", "cover": "Python の脆弱性の型（B 番号）", "kind": "pip", "pkg": "bandit", "exe": "bandit",
      "ver": ["--version"], "license": "Apache-2.0", "used": "vuln_scan"},
     {"name": "semgrep", "cover": "Python と JS/TS の脆弱性の型（規則は registry、無ければ同梱の references/semgrep-rules.yml）", "kind": "pip",
-     "pkg": "semgrep", "exe": "semgrep", "ver": ["--version"], "license": "LGPL-2.1", "used": "vuln_scan"},
+     "pkg": "semgrep", "exe": "semgrep", "ver": ["--version"], "license": "LGPL-2.1", "used": "vuln_scan", "venv": True},
     {"name": "shellcheck", "cover": "シェルの不具合（引用の抜け、未定義、危ない形）", "kind": "pip", "pkg": "shellcheck-py", "exe": "shellcheck",
      "ver": ["--version"], "license": "GPL-3.0（外部のツールとして呼ぶだけ。取り込まない）", "used": "crash_check、code_nudge"},
     {"name": "detect-secrets", "cover": "鍵の漏洩（作業ツリー）", "kind": "pip", "pkg": "detect-secrets", "exe": "detect-secrets",
@@ -50,6 +55,16 @@ TOOLS = [
      "exe": "markdown-link-check", "ver": ["--version"], "license": "ISC", "used": "readme-showcase の readme_check"},
 ]
 INSTALL_CMD = "python3 .claude/skills/code-check/scripts/tools.py --install"
+# 版を出す引数で動かして、この形が出たら、入っているのに動かない（依存が欠けた、実行できない）
+CRASH = re.compile(r"Traceback \(most recent call last\)|\b(?:ModuleNotFound|Import)Error\b|Cannot find module|bad interpreter|"
+                   r"Exec format error|error while loading shared libraries")
+PROJECT_ENV = {"pytest"}  # 開発する物と同じ環境で動かす物。その道具だけの環境には入れない
+_PROBE = {}  # 実行ファイルの場所 → (終了コード, 出力)。版を出す 1 回を、版の表示と、動くかの判定で使い回す
+
+
+def tools_home() -> Path:
+    """道具だけの環境（venv）と、その呼び出し役を置く場所。"""
+    return Path(os.environ.get("CODE_CHECK_TOOLS_HOME") or Path.home() / ".local" / "share" / "code-check")
 
 
 def _extra_paths():
@@ -60,11 +75,12 @@ def _extra_paths():
             paths.append(str(Path(r.stdout.strip()) / "bin"))
     except (OSError, subprocess.TimeoutExpired):
         pass
+    paths.append(str(tools_home() / "bin"))  # 最後の物が PATH の先頭に来る。入れ直した道具を、動かない共有の物より先に見つける
     return paths
 
 
 def ensure_path():
-    """~/.local/bin と npm の global の bin を PATH に足す（pip --user と npm -g で入れた物を見つけるため）。"""
+    """~/.local/bin と、npm の global の bin と、道具だけの環境の呼び出し役の場所を PATH に足す（入れた物を見つけるため）。"""
     cur = os.environ.get("PATH", "")
     for p in _extra_paths():
         if p not in cur.split(os.pathsep) and Path(p).is_dir():
@@ -83,17 +99,65 @@ def find(name: str):
     return shutil.which(t["exe"] if t else name)
 
 
-def version(name: str) -> str:
+class Broken(str):
+    """入っているのに結果を出さなかった道具の 1 件（「名前（理由）」）。無い物の列（missing）に入れて運び、
+    tools_line が「動かなかった」に分けて出す。無い物と同じに、補いの検査を動かすため。"""
+
+
+def why(code: int, text: str) -> str:
+    """道具が結果を出さなかった理由を 1 行で（出力の最後の行）。"""
+    if code == 124:
+        return "時間切れ"
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    last = lines[-1] if lines else f"終了コード {code} で、出力が無い"
+    return re.sub(r"[／|`]", "/", last)[:80]
+
+
+def no_result(name: str, code: int, text: str) -> Broken:
+    """検査のスクリプトが、結果を出さなかった道具を missing に足すときの 1 件。"""
+    return Broken(f"{name}（{why(code, text)}）")
+
+
+def _probe(name: str):
+    """版を出す引数で 1 回動かした結果 (終了コード, 出力)。入っていなければ None。"""
     t = next((t for t in TOOLS if t["name"] == name), None)
     exe = find(name)
     if not t or not exe:
+        return None
+    if exe not in _PROBE:
+        try:
+            r = subprocess.run([exe, *t["ver"]], capture_output=True, text=True, errors="replace", timeout=30)
+            _PROBE[exe] = (r.returncode, (r.stdout + r.stderr).strip())
+        except subprocess.TimeoutExpired:
+            _PROBE[exe] = (124, "")
+        except OSError as e:
+            _PROBE[exe] = (127, str(e))
+    return _PROBE[exe]
+
+
+def broken(name: str) -> str:
+    """入っているのに動かない理由。動く物と、入っていない物は空。
+
+    入っている道具が起動で落ちると（依存の版が変わった、実行できない）、あると数えられ、検査は 0 件で通っていた。
+    版を出す引数で動かして、落ちた形で決める。0 でない終了コードだけでは決めない（版の引数を知らない道具がある）。
+    時間切れも、動かない物に数えない（遅いだけの物を、入れ直させない）。"""
+    p = _probe(name)
+    if p is None:
         return ""
-    try:
-        r = subprocess.run([exe, *t["ver"]], capture_output=True, text=True, timeout=30)
-        line = (r.stdout + r.stderr).strip().splitlines()
-        return (line[0] if line else "").replace(t["exe"], "").strip()[:30]
-    except (OSError, subprocess.TimeoutExpired):
+    code, text = p
+    return why(code, text) if code == 127 or (code not in (0, 124) and CRASH.search(text)) else ""
+
+
+def version(name: str) -> str:
+    p = _probe(name)
+    if p is None or broken(name):
+        return ""
+    code, text = p
+    if code == 124:
         return "?"
+    t = next(t for t in TOOLS if t["name"] == name)
+    line = text.splitlines()
+    return (line[0] if line else "").replace(t["exe"], "").strip()[:30]
 
 
 def present() -> dict:
@@ -102,32 +166,60 @@ def present() -> dict:
 
 
 def tools_line(used, missing) -> str:
-    """検査の出力の先頭に置く 1 行。何で見たか、何が無いかを隠さない。"""
+    """検査の出力の先頭に置く 1 行。何で見たか、何が無いか、何が動かなかったかを隠さない。
+    missing の中の Broken（入っているのに結果を出さなかった道具）は、無い物と分けて、最後に出す。"""
+    gone = [m for m in missing if not isinstance(m, Broken)]
+    bad = [m for m in missing if isinstance(m, Broken)]
     u = "、".join(used) if used else "無し"
-    m = ("、".join(missing) + f"（入れ方: {INSTALL_CMD}）") if missing else "無し"
-    return f"ツール: 使った {u} ／ 無し {m}"
+    m = ("、".join(gone) + f"（入れ方: {INSTALL_CMD}）") if gone else "無し"
+    line = f"ツール: 使った {u} ／ 無し {m}"
+    if bad:
+        line += " ／ 動かなかった " + "、".join(bad) + f"（入れ直し方: {INSTALL_CMD}）"
+    return line
 
 
 def install(names=None) -> list:
-    """無い物を入れる。(名前, 入った/入らなかった, 理由) の列。"""
+    """無い物と、入っているのに動かない物を入れる。(名前, 入った/入らなかった, 理由) の列。"""
     out = []
-    want = [t for t in TOOLS if (not names or t["name"] in names) and not shutil.which(t["exe"])]
+    scope = [t for t in TOOLS if not names or t["name"] in names]
+    bad = {t["name"]: broken(t["name"]) for t in scope}
+    want = [t for t in scope if not shutil.which(t["exe"]) or bad[t["name"]]]
     if os.environ.get("CODE_CHECK_NO_INSTALL") == "1":
         return [(t["name"], False, "CODE_CHECK_NO_INSTALL=1") for t in want]
+
+    def done(t, fallback):
+        """入れたあとに、見つかり、動くかを見る。見つかるだけでは、入ったことにしない。"""
+        _PROBE.clear()
+        if not shutil.which(t["exe"]):
+            return False, fallback
+        now = broken(t["name"])
+        return not now, (f"まだ動かない: {now}" if now else "")
+
     pip = [t for t in want if t["kind"] == "pip"]
-    npm = [t for t in want if t["kind"] == "npm"]
-    if pip:
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-q", *[t["pkg"] for t in pip]],
+    # その道具だけの環境に入れる物: 依存の版を固定している物（一覧の venv）と、共有の場所で動かなくなった物
+    own = [t for t in pip if os.name != "nt" and t["name"] not in PROJECT_ENV and (t.get("venv") or bad[t["name"]])]
+    shared = [t for t in pip if t not in own]
+    for t in own:
+        ok, reason = _install_venv(t)
+        if ok:
+            ensure_path()
+            ok, reason = done(t, "呼び出し役が PATH に無い")
+        elif not bad[t["name"]]:
+            shared.append(t)  # その道具だけの環境を作れない所（venv が無い）では、前と同じ入れ方にする
+            continue
+        # 動かない物は、共有の場所には入れ直さない（pip が、開発する物の依存の版を、道具に合わせて動かす）
+        out.append((t["name"], ok, reason))
+    if shared:
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-q", *[t["pkg"] for t in shared]],
                            capture_output=True, text=True, timeout=900)
-        for t in pip:
-            ok = bool(shutil.which(t["exe"]))
-            out.append((t["name"], ok, "" if ok else (r.stderr.strip().splitlines() or ["pip が失敗"])[-1][:120]))
+        for t in shared:
+            out.append((t["name"], *done(t, (r.stderr.strip().splitlines() or ["pip が失敗"])[-1][:120])))
+    npm = [t for t in want if t["kind"] == "npm"]
     if npm and shutil.which("npm"):
         r = subprocess.run(["npm", "install", "-g", "--silent", *[t["pkg"] for t in npm]], capture_output=True, text=True, timeout=900)
         ensure_path()
         for t in npm:
-            ok = bool(shutil.which(t["exe"]))
-            out.append((t["name"], ok, "" if ok else (r.stderr.strip().splitlines() or ["npm が失敗"])[-1][:120]))
+            out.append((t["name"], *done(t, (r.stderr.strip().splitlines() or ["npm が失敗"])[-1][:120])))
     elif npm:
         out += [(t["name"], False, "npm が無い") for t in npm]
     for t in want:
@@ -136,6 +228,32 @@ def install(names=None) -> list:
         elif t["kind"] == "system":
             out.append((t["name"], False, f"{t['pkg']} を入れる（OS のパッケージ）"))
     return out
+
+
+def _install_venv(t: dict):
+    """その道具だけの環境（venv）に入れ、呼び出し役を、置き場の bin に置く。(入ったか, 理由) を返す。
+
+    開発する物と同じ場所（pip --user の site-packages）に入れると、道具の依存の版と、開発する物の依存の版がぶつかる。
+    semgrep 1.190.0 は mcp==1.29.0 を求め、mcp の 2 系を入れた環境では、起動で落ちた（2027-01-02 に確かめた）。"""
+    home = tools_home()
+    env = home / "venvs" / t["name"]
+    try:
+        r = subprocess.run([sys.executable, "-m", "venv", "--clear", str(env)], capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            return False, "専用の環境を作れない: " + why(r.returncode, r.stdout + r.stderr)
+        r = subprocess.run([str(env / "bin" / "python"), "-m", "pip", "install", "-q", "--disable-pip-version-check", t["pkg"]],
+                           capture_output=True, text=True, timeout=900)
+        exe = env / "bin" / t["exe"]
+        if r.returncode != 0 or not exe.is_file():
+            return False, why(r.returncode, r.stdout + r.stderr)
+        call = home / "bin" / t["exe"]
+        call.parent.mkdir(parents=True, exist_ok=True)
+        # リンクではなく、環境の中の場所で起こす 1 行にする（環境の bin を PATH に足さずに動くことを、semgrep で確かめた形）
+        call.write_text(f"#!/bin/sh\nexec {shlex.quote(str(exe))} \"$@\"\n", encoding="utf-8")
+        call.chmod(0o755)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)[:120]
+    return True, ""
 
 
 def _install_gitleaks() -> bool:
@@ -177,18 +295,20 @@ def main() -> int:
         if names and t["name"] not in names:
             continue
         exe = shutil.which(t["exe"])
-        rows.append({"name": t["name"], "present": bool(exe), "version": version(t["name"]) if exe else "", "cover": t["cover"],
-                     "install": {"pip": f"pip install --user {t['pkg']}", "npm": f"npm install -g {t['pkg']}"}.get(t["kind"], t["pkg"]),
-                     "license": t["license"]})
+        how = f"{INSTALL_CMD} --only {t['name']}" if t.get("venv") else {"pip": f"pip install --user {t['pkg']}", "npm": f"npm install -g {t['pkg']}"}.get(t["kind"], t["pkg"])
+        rows.append({"name": t["name"], "present": bool(exe), "broken": broken(t["name"]) if exe else "", "version": version(t["name"]) if exe else "",
+                     "cover": t["cover"], "install": how, "license": t["license"]})
     if a.json:
         print(json.dumps({"tools": rows, "installed": [{"name": n, "ok": ok, "why": w} for n, ok, w in results]}, ensure_ascii=False, indent=1))
         return 0
     for n, ok, w in results:
         print(f"  {'入れた' if ok else '入らなかった'}  {n}" + (f": {w}" if w else ""))
     for r in rows:
-        print(f"  {'あり' if r['present'] else '無し'}  {r['name']:<20} {r['version']:<12} {r['cover']}" + ("" if r["present"] else f"（入れ方: {r['install']}）"))
-    have = [r["name"] for r in rows if r["present"]]
-    print(tools_line(have, [r["name"] for r in rows if not r["present"]]))
+        state = "動かない" if r["broken"] else ("あり" if r["present"] else "無し")
+        tail = f"（理由: {r['broken']}。入れ直し方: {INSTALL_CMD}）" if r["broken"] else ("" if r["present"] else f"（入れ方: {r['install']}）")
+        print(f"  {state}  {r['name']:<20} {r['version']:<12} {r['cover']}{tail}")
+    have = [r["name"] for r in rows if r["present"] and not r["broken"]]
+    print(tools_line(have, [r["name"] for r in rows if not r["present"]] + [Broken(f"{r['name']}（{r['broken']}）") for r in rows if r["broken"]]))
     return 0
 
 

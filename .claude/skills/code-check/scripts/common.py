@@ -56,6 +56,28 @@ def run(cmd, cwd, timeout=300, env=None):
         return 127, str(ex)
 
 
+def first_json(text: str, opener: str, key: str = ""):
+    """ツールの出力から、結果の JSON を取り出す。opener は "{" か "["。結果を出していなければ None。
+
+    run() は標準出力と標準エラーをつないで返すので、JSON の後ろに警告の行が付く。1 行付くだけで json.loads が落ち、
+    検出を空として黙って通していた（pip-audit の検出が 1 件も出なかった）。
+    None（結果を出さなかった）と、空の JSON（検出が無い）は分ける。呼ぶ側は、None を、動かなかった道具として出す。
+    読むのは、行の先頭で始まる JSON だけ（Traceback の中の x[0] のような切れ端を、結果と取り違えない）。
+    "[" の結果は、辞書の並びだけを受け取る。key を渡すと、その鍵のある辞書だけを受け取る。"""
+    want = dict if opener == "{" else list
+    dec = json.JSONDecoder()
+    for n, m in enumerate(re.finditer(r"(?m)^[ \t]*" + re.escape(opener), text or "")):
+        if n >= 2000:  # 括弧で始まる警告の行が並ぶ出力を、読み続けない
+            break
+        try:
+            obj = dec.raw_decode(text, m.end() - 1)[0]
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(obj, want) and (want is list or not key or key in obj) and (want is dict or all(isinstance(x, dict) for x in obj)):
+            return obj
+    return None
+
+
 def git(root, *args) -> str:
     code, out = run(["git", *args], root, timeout=60)
     return out.strip() if code == 0 else ""

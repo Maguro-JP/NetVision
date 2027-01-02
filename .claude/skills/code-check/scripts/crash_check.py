@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tools  # noqa: E402
-from common import Finding, code_files, line_ignored, parse_args, read_text, relpath, report, run, scope_to_diff, target_files  # noqa: E402
+from common import Finding, code_files, first_json, line_ignored, parse_args, read_text, relpath, report, run, scope_to_diff, target_files  # noqa: E402
 
 PY = {".py"}
 JS = {".js", ".mjs", ".cjs"}
@@ -56,10 +56,14 @@ def syntax(root: Path, files: list, used: list, missing: list) -> list:
     if sh_files:
         sc = tools.find("shellcheck")
         if sc:
-            used.append("shellcheck")
             code, text = run([sc, "-f", "json", "-S", "warning", *sh_files], root, timeout=120)
-            try:
-                for d in json.loads(text[text.index("["):]) if "[" in text else []:
+            data = first_json(text, "[")
+            if data is None:  # 結果を出さなかった。無い物と同じに、下の bash -n で構文だけ見る
+                missing.append(tools.no_result("shellcheck", code, text))
+                sc = None
+            else:
+                used.append("shellcheck")
+                for d in data:
                     rel = d.get("file", "")
                     src = read_text(root / rel) or ""
                     row = int(d.get("line", 0))
@@ -67,10 +71,9 @@ def syntax(root: Path, files: list, used: list, missing: list) -> list:
                         continue
                     sev = "重大" if d.get("level") == "error" else "注意"
                     out.append(Finding(sev, rel, row, f"SC{d.get('code', '')}", f"{d.get('message', '')[:90]}（shellcheck）", "shellcheck の wiki の番号を見て直す"))
-            except ValueError:
-                pass
         else:
             missing.append("shellcheck")
+        if not sc:
             bash = tools.find("bash")
             for rel in sh_files:
                 code, text = run([bash, "-n", rel], root, timeout=30) if bash else (0, "")
@@ -89,14 +92,13 @@ def undefined(root: Path, files: list, used: list, missing: list) -> list:
     if not exe:
         missing.append("ruff")
         return []
-    used.append("ruff")
-    out = []
+    out, failed = [], []
     for k in range(0, len(py), 200):
         code, text = run([exe, "check", "--select", "E9,F63,F7,F82,B", "--ignore", "B008,B905,B006", "--isolated", "--no-cache", "--exit-zero",
                           "--output-format", "json", *py[k:k + 200]], root, timeout=300)
-        try:
-            data = json.loads(text[text.index("["):]) if "[" in text else []
-        except ValueError:
+        data = first_json(text, "[")
+        if data is None:  # 結果を出さなかった回。検出が無い回（空の JSON）とは分ける
+            failed.append(tools.why(code, text))
             continue
         for d in data:
             c = d.get("code") or ""
@@ -108,6 +110,10 @@ def undefined(root: Path, files: list, used: list, missing: list) -> list:
             sev = "重大" if c.startswith(("E9", "F82", "F7", "F63")) else "注意"
             fix = "名前を定義するか import する" if c.startswith("F82") else "ruff の規則の説明を見て直す"
             out.append(Finding(sev, rel, row, c, f"{d.get('message', '')[:90]}（ruff {c}）", fix))
+    if failed:
+        missing.append(tools.Broken(f"ruff（{failed[0]}）"))
+    else:
+        used.append("ruff")
     return out
 
 
@@ -122,29 +128,31 @@ def js_checks(root: Path, files: list, used: list, missing: list) -> list:
     local = root / "node_modules" / ".bin" / "eslint"
     exe = str(local) if local.exists() else tools.find("eslint")
     if has_eslint_cfg and exe:
-        used.append("eslint")
         code, text = run([exe, "-f", "json", "--no-error-on-unmatched-pattern", *js], root, timeout=300)
-        try:
-            for f in json.loads(text[text.index("["):]) if "[" in text else []:
+        data = first_json(text, "[")
+        if data is None:  # 設定が読めない、プラグインが無い、などで、結果を出さなかった
+            missing.append(tools.no_result("eslint", code, text))
+        else:
+            used.append("eslint")
+            for f in data:
                 rel = relpath(root, f.get("filePath", ""))
                 for m in f.get("messages", []):
                     sev = "重大" if m.get("fatal") or m.get("severity") == 2 else "注意"
                     out.append(Finding(sev, rel, int(m.get("line") or 0), m.get("ruleId") or "eslint", f"{m.get('message', '')[:90]}（eslint）", "規則の説明を見て直す"))
-        except ValueError:
-            pass
     elif has_eslint_cfg:
         missing.append("eslint")
     if (root / "tsconfig.json").exists():
         local = root / "node_modules" / ".bin" / "tsc"
         exe = str(local) if local.exists() else tools.find("tsc")
         if exe:
-            used.append("tsc")
             code, text = run([exe, "--noEmit", "-p", "tsconfig.json"], root, timeout=600)
-            if code != 0:
-                for line in text.splitlines():
-                    m = re.match(r"(.+?)\((\d+),\d+\): error (TS\d+): (.*)", line)
-                    if m:
-                        out.append(Finding("重大", m.group(1), int(m.group(2)), m.group(3), f"{m.group(4)[:90]}（tsc）", "型を合わせる"))
+            hits = [m for m in (re.match(r"(.+?)\((\d+),\d+\): error (TS\d+): (.*)", line) for line in text.splitlines()) if m] if code != 0 else []
+            if code != 0 and not hits:  # 落ちたのに、型の誤りの行が 1 つも無い（設定が読めない、tsc が動かない）
+                missing.append(tools.no_result("tsc", code, text))
+            else:
+                used.append("tsc")
+            for m in hits:
+                out.append(Finding("重大", m.group(1), int(m.group(2)), m.group(3), f"{m.group(4)[:90]}（tsc）", "型を合わせる"))
         else:
             missing.append("tsc")
     return out

@@ -55,6 +55,7 @@ SCENES = (
     (re.compile(r"\bsed\s+-i|xargs\s+sed|\bgit\s+mv\b"), ("置換", "名前の変更")),
     (re.compile(r"test_\w+\.py|pytest|run-tests|unittest"), ("テスト", "試験")),
     (re.compile(r"precheck\.py|validate\.sh"), ("検査", "precheck")),
+    (re.compile(r"\bpip[0-9.]*\b[^\n;|&]{0,40}\binstall\b"), ("依存", "pip")),
     (re.compile(r"check-runs|actions/runs|workflows/"), ("CI", "Actions")),
     (re.compile(r"/releases\b|\bgit\s+tag\b"), ("Release",)),
     (re.compile(r"create_trigger|update_trigger|send_later"), ("ルーティン", "Routine", "予約")),

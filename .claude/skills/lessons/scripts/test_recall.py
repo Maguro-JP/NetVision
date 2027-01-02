@@ -101,6 +101,18 @@ class Recall(unittest.TestCase):
         self.run_hook({"hook_event_name": "SessionStart", "session_id": "s", "source": "resume"})
         self.assertEqual(self.run_hook(push)[1], "")  # 再開は文脈が残るので、出した控えを残す
 
+    def test_installing_dependencies_recalls_where_to_install(self):
+        # 配った先の依存を、検査の道具と同じ場所に入れて、道具を動かなくした（同じ場面の 2 回目だった）。入れる呼び出しの前に、教訓を出す
+        f = next(self.root.rglob("LESSONS.md"))
+        f.write_text(f.read_text(encoding="utf-8") + "\n## 2026-12-12 依存の教訓\n場面: 依存、pip、venv\n起きたこと: x\n次から: そのリポジトリだけの環境に入れる\n", encoding="utf-8")
+        call = {"hook_event_name": "PreToolUse", "tool_name": "Bash"}
+        for n, cmd in enumerate(("python3 -m pip install --user 'mcp>=2'", "pip3 install -q -r requirements.txt", "uv pip install mcp")):
+            with self.subTest(cmd=cmd):
+                self.assertIn("そのリポジトリだけの環境に入れる", self.run_hook(dict(call, session_id=f"p{n}", tool_input={"command": cmd}))[1])
+        for n, cmd in enumerate(("pip --version", "python3 tools.py --install", "pip list; npm install", "pipx install ruff")):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.run_hook(dict(call, session_id=f"n{n}", tool_input={"command": cmd}))[1], "")
+
     def test_prompt_needs_two_scene_words_and_whole_words(self):
         prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "配布して"}
         self.assertEqual(self.run_hook(prompt)[1], "")  # 1 語だけの当たりは出さない

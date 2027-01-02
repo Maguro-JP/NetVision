@@ -5,7 +5,8 @@
 ruff があれば flake8-bandit の S の規則も使い（astral-sh/ruff、MIT）、無くてもここの正規表現だけで動く。
 正規表現を必ず動かすのは、ruff の無いリポジトリ（配った先）でも同じ穴を見つけるため。
 
-実績のあるツールを先に使う（bandit、semgrep、ruff の S、pip-audit、npm audit）。ツールの無い言語だけ、ここの正規表現で補う。
+実績のあるツールを先に使う（bandit、semgrep、ruff の S、pip-audit、npm audit）。ツールの無い言語は、ここの正規表現で補う。
+ツールのある言語も、ツールが何も出さなかった行と、ツールより重く見た行は、正規表現で見る（ツールの規則の束に無い型を、落とさないため）。
 --regex を付けると正規表現も全部動かす（ツールの取りこぼしを見たいとき）。
 
 使い方: vuln_scan.py [root] [--diff <base>] [--json] [--no-ruff] [--regex]
@@ -14,7 +15,6 @@ ruff があれば flake8-bandit の S の規則も使い（astral-sh/ruff、MIT�
 """
 
 import ast
-import json
 import re
 import sys
 import warnings
@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tools  # noqa: E402
-from common import (Finding, code_files, file_ignored, is_test, line_ignored, near, parse_args, read_text, relpath, report,  # noqa: E402
+from common import (Finding, code_files, file_ignored, first_json, is_test, line_ignored, near, parse_args, read_text, relpath, report,  # noqa: E402
                     run, scope_to_diff, target_files)
 
 PY = {".py"}
@@ -340,8 +340,9 @@ def scan_text(rel: str, text: str, test: bool = False) -> list:
     return out
 
 
-def ruff_findings(root: Path, files: list) -> list:
-    """ruff の S（flake8-bandit）。無ければ空。設定は --isolated で無視し、リポジトリ側の除外に左右されない。"""
+def ruff_findings(root: Path, files: list, failed=None) -> list:
+    """ruff の S（flake8-bandit）。無ければ空。設定は --isolated で無視し、リポジトリ側の除外に左右されない。
+    結果を出さなかった回の理由は、failed に足す（呼ぶ側が、使った物に数えず、補いの正規表現を動かす）。"""
     exe = tools.find("ruff")
     py = [f for f in files if f.endswith(".py") and not is_test(f)]
     if not exe or not py:
@@ -349,9 +350,10 @@ def ruff_findings(root: Path, files: list) -> list:
     out = []
     for k in range(0, len(py), 200):
         code, text = run([exe, "check", "--select", "S", "--isolated", "--no-cache", "--exit-zero", "--output-format", "json", *py[k:k + 200]], root, timeout=300)
-        try:
-            data = json.loads(text[text.index("["):]) if "[" in text else []
-        except ValueError:
+        data = first_json(text, "[")
+        if data is None:  # 結果を出さなかった回。検出が無い回（空の JSON）とは分ける
+            if failed is not None:
+                failed.append(tools.why(code, text))
             continue
         for d in data:
             c = d.get("code") or ""
@@ -374,8 +376,9 @@ def ruff_findings(root: Path, files: list) -> list:
     return out
 
 
-def bandit_findings(root: Path, files: list) -> list:
-    """bandit（PyCQA、Apache-2.0）。HIGH と MEDIUM は重大、LOW は注意。テストのファイルは見ない。"""
+def bandit_findings(root: Path, files: list, failed=None) -> list:
+    """bandit（PyCQA、Apache-2.0）。HIGH と MEDIUM は重大、LOW は注意。テストのファイルは見ない。
+    結果を出さなかった回の理由は、failed に足す。"""
     exe = tools.find("bandit")
     py = [f for f in files if f.endswith(".py") and not is_test(f)]
     if not exe or not py:
@@ -383,10 +386,12 @@ def bandit_findings(root: Path, files: list) -> list:
     out = []
     for k in range(0, len(py), 300):
         code, text = run([exe, "-f", "json", "-q", "--exit-zero", *py[k:k + 300]], root, timeout=600)
-        try:
-            data = json.loads(text[text.index("{"):]).get("results", []) if "{" in text else []
-        except ValueError:
+        doc = first_json(text, "{", "results")
+        if doc is None:  # 結果を出さなかった回
+            if failed is not None:
+                failed.append(tools.why(code, text))
             continue
+        data = doc["results"]
         for d in data:
             rel = relpath(root, d.get("filename", ""))
             row = int(d.get("line_number", 0))
@@ -411,10 +416,11 @@ def minified(text: str) -> bool:
     return len(text.encode("utf-8", errors="replace")) / max(lines, 1) > 1000 or blank / len(text) < 0.07
 
 
-def semgrep_findings(root: Path, files: list, unseen=None) -> list:
+def semgrep_findings(root: Path, files: list, unseen=None, failed=None) -> list:
     """semgrep（LGPL-2.1）。registry の p/security-audit と p/secrets を試し、取れなければ同梱の規則で動かす。
     まとめられた配布物は渡さない（1 行が数十万文字のファイルに、1 本で 40 秒から 150 秒以上かかった）。
-    渡さなかった物と、semgrep が見なかった物（失敗した回の全部、出力の paths.scanned に無い物）は、unseen に足す。呼ぶ側が正規表現で見る。"""
+    渡さなかった物と、semgrep が見なかった物（失敗した回の全部、出力の paths.scanned に無い物）は、unseen に足す。呼ぶ側が正規表現で見る。
+    どの規則でも結果を出さなかったら、理由を failed に足す（呼ぶ側が、使った物に数えない）。"""
     exe = tools.find("semgrep")
     targets = [f for f in files if Path(f).suffix.lower() in PY | JS and not is_test(f)]
     if not exe or not targets:
@@ -430,15 +436,14 @@ def semgrep_findings(root: Path, files: list, unseen=None) -> list:
     out, data, used_cfg = [], None, ""
     for cfg in (["--config", "p/security-audit", "--config", "p/secrets"], ["--config", str(local)]):
         code, text = run(base + cfg + targets, root, timeout=900)
-        try:
-            data = json.loads(text[text.index("{"):]) if "{" in text else None
-        except ValueError:
-            data = None
+        data = first_json(text, "{")
         if data is not None and data.get("results") is not None and not any("could not" in str(e).lower() or "network" in str(e).lower() for e in data.get("errors", [])):
             used_cfg = "registry" if "p/security-audit" in cfg else "同梱の規則"
             break
     if data is None:
         unseen.extend(targets)
+        if failed is not None:
+            failed.append(tools.why(code, text))
         return []
     scanned = (data.get("paths") or {}).get("scanned")
     if isinstance(scanned, list):  # 大きすぎる・読めないなどで、semgrep が飛ばしたファイル
@@ -459,28 +464,37 @@ def semgrep_findings(root: Path, files: list, unseen=None) -> list:
     return out
 
 
-def dependency_findings(root: Path) -> list:
-    """依存の脆弱性。pip-audit と npm audit があれば使う。週 1 回の本番は vuln-watch なので、ここは注意（high と critical は重大）。"""
+def dependency_findings(root: Path, missing=None) -> list:
+    """依存の脆弱性。pip-audit と npm audit があれば使う。週 1 回の本番は vuln-watch なので、ここは注意（high と critical は重大）。
+    結果を出さなかった道具（届かない、落ちた）は、0 件として通さずに、missing に足す。"""
     out = []
+
+    def note(entry):
+        if missing is not None and entry not in missing:
+            missing.append(entry)
+
     pa = tools.find("pip-audit")
     reqs = [p for p in ("requirements.txt", "requirements-dev.txt") if (root / p).is_file()]
     if pa and reqs:
         for rq in reqs:
             code, text = run([pa, "-r", rq, "-f", "json", "--progress-spinner", "off", "--no-deps"], root, timeout=600)
-            try:
-                deps = json.loads(text[text.index("{"):]).get("dependencies", []) if "{" in text else []
-            except ValueError:
-                deps = []
-            for d in deps:
+            doc = first_json(text, "{", "dependencies")
+            if doc is None:
+                note(tools.no_result("pip-audit", code, text))
+                continue
+            for d in doc["dependencies"]:
                 for v in d.get("vulns", []):
                     fix = "、".join(v.get("fix_versions") or []) or "直す版が無い"
                     out.append(Finding("注意", rq, 0, "D01", f"依存 {d.get('name')} {d.get('version')}: {v.get('id')}（pip-audit）", f"{fix} に上げる（vuln-watch の bump.py）"))
     if tools.find("npm") and (root / "package-lock.json").is_file():
         code, text = run(["npm", "audit", "--json", "--audit-level=moderate"], root, timeout=600)
-        try:
-            vulns = json.loads(text[text.index("{"):]).get("vulnerabilities", {}) if "{" in text else {}
-        except ValueError:
-            vulns = {}
+        doc = first_json(text, "{")
+        if doc is None or "vulnerabilities" not in doc:  # 届かない回は、message と error だけの JSON が返る
+            err = (doc or {}).get("error")
+            err = err if isinstance(err, dict) else {}
+            said = (doc or {}).get("message") or err.get("summary") or err.get("code") or ("結果の無い JSON" if doc is not None else text)
+            note(tools.no_result("npm audit", code, str(said)))
+        vulns = (doc or {}).get("vulnerabilities", {})
         for name, v in vulns.items():
             sev = (v.get("severity") or "").lower()
             if sev in ("low", "info"):
@@ -500,35 +514,61 @@ def scan(root: Path, files: list, use_ruff: bool = True, force_regex: bool = Fal
     have = {"bandit": bool(tools.find("bandit")), "semgrep": bool(tools.find("semgrep")), "ruff": use_ruff and bool(tools.find("ruff"))}
     py = [f for f in code_files(files, PY)]
     js = [f for f in code_files(files, JS)]
+
+    def ran(name, failed):
+        """結果を出さなかった道具は、使った物に数えない。無い物と同じに扱い、下で、補いの正規表現を動かす。"""
+        have[name] = not failed
+        if failed:
+            missing.append(tools.Broken(f"{name}（{failed[0]}）"))
+        else:
+            used.append(name)
+
     if py:
         if have["bandit"]:
-            used.append("bandit"); findings += bandit_findings(root, files)
+            failed = []
+            findings += bandit_findings(root, files, failed)
+            ran("bandit", failed)
         else:
             missing.append("bandit")
         if have["ruff"]:
-            used.append("ruff"); findings += ruff_findings(root, files)
+            failed = []
+            findings += ruff_findings(root, files, failed)
+            ran("ruff", failed)
         elif use_ruff:
             missing.append("ruff")
     unseen = []  # semgrep に渡さなかったファイルと、semgrep が見なかったファイル。下で、正規表現で見る
     if py or js:
         if have["semgrep"]:
-            used.append("semgrep"); findings += semgrep_findings(root, files, unseen)
+            failed = []
+            findings += semgrep_findings(root, files, unseen, failed)
+            ran("semgrep", failed)
         else:
             missing.append("semgrep")
     covered = {".py": have["bandit"] or have["ruff"]} | {e: have["semgrep"] for e in JS}
     regex_exts = {e for e in ALL if force_regex or not covered.get(e, False)}  # .sh は常に（ツールの穴の型は shellcheck が見ない）
     extra = {f for f in unseen if Path(f).suffix.lower() in JS - regex_exts}  # Python は、bandit か ruff か、上の regex_exts が見る
-    if regex_exts or extra:
-        for rel in code_files(files, ALL):
-            if Path(rel).suffix.lower() not in regex_exts and rel not in extra:
-                continue
-            text = read_text(root / rel)
-            if text is None:
-                continue
-            findings += scan_text(rel, text, is_test(rel))
-        names = sorted(e.lstrip(".") for e in regex_exts) + ([f"semgrep が見なかった {len(extra)} 本"] if extra else [])
-        used.append("正規表現（" + "、".join(names) + "）")
-    deps = dependency_findings(root) if not diff_mode or any(Path(f).name in MANIFESTS for f in files) else []
+    # ツールが見た言語も、正規表現で見る。出すのは、ツールが何も出さなかった行と、ツールより重く見た行だけ（同じ所を 2 回出さない）。
+    # ツールの規則の束に無い型（JS の SQL の組み立て、Python の平文の URL など）が、ツールを入れると見つからなくなっていた
+    rank = {"重大": 3, "注意": 2, "情報": 1}
+    told = {}
+    for f in findings:
+        told[(f.path, f.line)] = max(told.get((f.path, f.line), 0), rank.get(f.sev, 0))
+    more = heavier = 0
+    for rel in code_files(files, ALL):
+        whole = Path(rel).suffix.lower() in regex_exts or rel in extra
+        text = read_text(root / rel)
+        if text is None:
+            continue
+        found = scan_text(rel, text, is_test(rel))
+        if not whole:
+            found = [f for f in found if rank.get(f.sev, 0) > told.get((f.path, f.line), 0)]
+            heavier += sum((f.path, f.line) in told for f in found)
+            more += sum((f.path, f.line) not in told for f in found)
+        findings += found
+    names = sorted(e.lstrip(".") for e in regex_exts) + ([f"semgrep が見なかった {len(extra)} 本"] if extra else []) \
+        + ([f"ツールが出さなかった行 {more} 件"] if more else []) + ([f"ツールより重く見た行 {heavier} 件"] if heavier else [])
+    used.append("正規表現（" + "、".join(names) + "）")
+    deps = dependency_findings(root, missing) if not diff_mode or any(Path(f).name in MANIFESTS for f in files) else []
     if diff_mode:
         for f in deps:
             f.sev = "注意"
