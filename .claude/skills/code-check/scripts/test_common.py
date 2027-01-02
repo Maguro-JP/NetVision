@@ -32,5 +32,37 @@ class Names(unittest.TestCase):
         self.assertTrue(common.is_test("tests/x.py"))
 
 
+
+class FirstJson(unittest.TestCase):
+    """道具の出力から結果の JSON を取り出す所。結果を出さなかった回（None）と、検出が無い回（空の JSON）を分ける。"""
+
+    def test_reads_the_result_with_lines_before_and_after(self):
+        fj = common.first_json
+        # 標準エラーの警告の行が、JSON の後ろに付く（pip-audit）。1 行付くだけで、検出を全部捨てていた
+        self.assertEqual(fj('{"dependencies": [{"name": "a"}]}\nWARNING: x {y}\n', "{", "dependencies"), {"dependencies": [{"name": "a"}]})
+        self.assertEqual(fj('[main] INFO start\n[{"code": "S602"}]\nwarning: z\n', "["), [{"code": "S602"}])
+        self.assertEqual(fj("[]\n", "["), [])
+        self.assertEqual(fj('{\n  "results": []\n}\n', "{", "results"), {"results": []})
+
+    def test_no_result_is_none(self):
+        fj = common.first_json
+        self.assertIsNone(fj("", "{"))
+        self.assertIsNone(fj(None, "["))
+        # 落ちた出力の中の切れ端（x[0]、{}）を、結果と取り違えない
+        crash = 'Traceback (most recent call last):\n  File "a.py", line 1\n    x[0]\nKeyError: {}\n'
+        self.assertIsNone(fj(crash, "["))
+        self.assertIsNone(fj(crash, "{"))
+        self.assertIsNone(fj("error: x\n[0, 1]\n", "["))              # 行の先頭でも、検出の並びでない物
+        self.assertIsNone(fj('{"message": "x"}\n', "{", "results"))  # 求めた鍵が無い
+
+    def test_long_output_that_is_not_json_ends_quickly(self):
+        import time
+        start = time.time()
+        for text in ("[" * 50000, "{" * 50000, " " * 50000 + "x", "[x\n" * 50000):
+            self.assertIsNone(common.first_json(text, "["))
+            self.assertIsNone(common.first_json(text, "{"))
+        self.assertLess(time.time() - start, 5)
+
+
 if __name__ == "__main__":
     unittest.main()

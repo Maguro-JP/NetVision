@@ -68,9 +68,10 @@ def main() -> int:
         fs = data.get("findings", [])
         all_findings += [dict(f, 観点=label) for f in fs]
         top = "、".join(f"{f['id']} {f['path']}" + (f":{f['line']}" if f.get("line") else "") for f in fs if f["sev"] == "重大")[:160]
-        tools_line = (data.get("extra") or {}).get("tools", "").replace("ツール: ", "")
+        segs = [s.strip() for s in (data.get("extra") or {}).get("tools", "").replace("ツール: ", "").split("／")]
+        gave_nothing = next((s.split("（入れ直し方")[0] for s in segs if s.startswith("動かなかった ")), "")  # 表からも落とさない
         rows.append({"観点": label, "重大": c.get("重大", 0), "注意": c.get("注意", 0), "情報": c.get("情報", 0),
-                     "ツール": tools_line.split("／")[0].replace("使った ", "").strip(), "主な検出": top or "無し"})
+                     "ツール": segs[0].replace("使った ", "").strip() + (f"。{gave_nothing}" if gave_nothing else ""), "主な検出": top or "無し"})
     tot = {k: sum(int(r[k]) for r in rows if isinstance(r[k], int)) for k in ("重大", "注意", "情報")}
     summary = f"コードの確認: 重大 {tot['重大']} / 注意 {tot['注意']} / 情報 {tot['情報']}"
     if a.json:

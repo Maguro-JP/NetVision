@@ -3,15 +3,18 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import info_scan  # noqa: E402
+import tools  # noqa: E402
 
 HOOK = HERE.parent / "hooks" / "code_nudge.py"
 
@@ -184,6 +187,40 @@ class Hook(unittest.TestCase):
         ok.write_text("import subprocess\nsubprocess.run(['ls', '-l'])\n", encoding="utf-8")
         self.assertEqual(self.run_hook(ok), "")
         self.assertEqual(self.run_hook(d / "README.md"), "")
+
+
+TRACE = "Traceback (most recent call last):\n  File \"cli.py\", line 1, in <module>\nModuleNotFoundError: No module named 'gone'\n"
+
+
+def fake_tool(bin_dir: Path, name: str, out: str = "", err: str = "", code: int = 0) -> None:
+    """決まった出力と終了コードを返すだけの道具を、bin_dir に置く。"""
+    p = bin_dir / name
+    p.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write({out!r})\nsys.stderr.write({err!r})\nsys.exit({code})\n", encoding="utf-8")
+    p.chmod(0o755)
+
+
+
+class ToolsThatGiveNothing(unittest.TestCase):
+    """鍵を探す道具が、入っているのに結果を出さなかった回を、使った物に数えないか。"""
+
+    def test_secret_tools_that_give_nothing_are_not_used(self):
+        root = make_repo({"a.py": "x = 1\n"})
+        self.addCleanup(shutil.rmtree, root, True)
+        with tempfile.TemporaryDirectory() as bin_dir:
+            fake_tool(Path(bin_dir), "detect-secrets", err=TRACE, code=1)
+            fake_tool(Path(bin_dir), "gitleaks", err="FTL unable to load gitleaks config\n", code=1)
+            used, missing = [], []
+            with mock.patch.dict(os.environ, {"PATH": bin_dir}):
+                found = info_scan.secret_tools(root, ["a.py"], False, used, missing)
+            self.assertEqual((found, used), ([], []))
+            self.assertEqual(sorted(m.split("（")[0] for m in missing if isinstance(m, tools.Broken)), ["detect-secrets", "gitleaks"])
+            # 検出が無い回（空の結果）は、使った物。標準エラーの行が後ろに付いても、結果として読む
+            fake_tool(Path(bin_dir), "detect-secrets", out=json.dumps({"results": {}}) + "\n", err="warning: x\n")
+            (Path(bin_dir) / "gitleaks").write_text(f"#!{sys.executable}\nimport sys\nopen(sys.argv[sys.argv.index('-r') + 1], 'w').write('[]')\n", encoding="utf-8")
+            used, missing = [], []
+            with mock.patch.dict(os.environ, {"PATH": bin_dir}):
+                info_scan.secret_tools(root, ["a.py"], False, used, missing)
+            self.assertEqual((sorted(used), missing), (["detect-secrets", "gitleaks"], []))
 
 
 if __name__ == "__main__":

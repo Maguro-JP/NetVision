@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tools  # noqa: E402
-from common import (CIEL_SKILLS, Finding, code_files, file_ignored, is_test, line_ignored, near, parse_args, read_text,  # noqa: E402
+from common import (CIEL_SKILLS, Finding, code_files, file_ignored, first_json, is_test, line_ignored, near, parse_args, read_text,  # noqa: E402
                     report, run, scope_to_diff, strip_strings, target_files, tracked)
 
 CODE = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".bash", ".rb", ".go", ".php", ".java", ".kt", ".cs"}
@@ -160,16 +160,16 @@ def secret_tools(root: Path, files: list, history: bool, used: list, missing: li
     out = []
     ds = tools.find("detect-secrets")
     if ds:
-        used.append("detect-secrets")
+        failed = []
         targets = [f for f in files if not is_test(f)] if files else []
         for k in range(0, max(1, len(targets)), 400):
             chunk = targets[k:k + 400]
             code, text = run([ds, "scan", *(chunk if chunk else ["--all-files"])], root, timeout=600)
-            try:
-                res = json.loads(text[text.index("{"):]).get("results", {}) if "{" in text else {}
-            except ValueError:
-                res = {}
-            for rel, hits in res.items():
+            doc = first_json(text, "{", "results")
+            if doc is None:  # 結果を出さなかった回
+                failed.append(tools.why(code, text))
+                continue
+            for rel, hits in doc["results"].items():
                 src = (read_text(root / rel) or "").splitlines()
                 for h in hits:
                     row = int(h.get("line_number", 0))
@@ -179,19 +179,26 @@ def secret_tools(root: Path, files: list, history: bool, used: list, missing: li
                     entropy_only = "Entropy" in h.get("type", "")
                     sev = "注意" if entropy_only or doc_file(rel) else "重大"
                     out.append(Finding(sev, rel, row, "I11", f"鍵らしき物: {h.get('type', '')}（detect-secrets）", "鍵なら外して環境変数に（push 済みならローテート）。digest や例なら行末に secret-leak-check: ignore"))
+        if failed:
+            missing.append(tools.Broken(f"detect-secrets（{failed[0]}）"))
+        else:
+            used.append("detect-secrets")
     else:
         missing.append("detect-secrets")
     gl = tools.find("gitleaks")
     if gl:
-        used.append("gitleaks")
         with tempfile.TemporaryDirectory() as d:
             rep = Path(d) / "r.json"
             sub = ["git", str(root)] if history else ["dir", str(root)]
-            run([gl, *sub, "-f", "json", "-r", str(rep), "--exit-code", "0", "--no-banner"], root, timeout=900)
+            code, text = run([gl, *sub, "-f", "json", "-r", str(rep), "--exit-code", "0", "--no-banner"], root, timeout=900)
             try:
                 data = json.loads(rep.read_text(encoding="utf-8")) if rep.exists() and rep.stat().st_size else []
             except ValueError:
-                data = []
+                data, code = [], code or 1
+        if code != 0:  # --exit-code 0 を付けているので、0 でないのは、鍵を見つけた回ではなく、動かなかった回
+            missing.append(tools.no_result("gitleaks", code, text))
+        else:
+            used.append("gitleaks")
         for h in data:
             rel = h.get("File", "")
             if is_test(rel) or (files and rel not in files and not history):
